@@ -3,10 +3,10 @@ use std::ops::Range;
 
 // cef_event_flags_t and Windows virtual key codes are portable CEF ABI.
 fn flags(m: Modifiers, button: Option<MouseButton>) -> u32 {
-    (m.shift as u32) * 2
-        | (m.control as u32) * 4
-        | (m.alt as u32) * 8
-        | (m.platform as u32) * 128
+    ((m.shift as u32) * 2)
+        | ((m.control as u32) * 4)
+        | ((m.alt as u32) * 8)
+        | ((m.platform as u32) * 128)
         | match button {
             Some(MouseButton::Left) => 16,
             Some(MouseButton::Middle) => 32,

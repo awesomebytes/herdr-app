@@ -457,7 +457,7 @@ fn open(
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = (options, url, events);
-        anyhow::bail!("Web views require Linux or macOS")
+        anyhow::bail!("Web views require Linux, macOS or Windows x64")
     }
 }
 
