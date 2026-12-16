@@ -26,9 +26,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: 1.95.0
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
-        with:
-          version: 0.16.0
+      - name: Install verified Zig toolchain
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            platform=x86_64-linux
+            sha=70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00
+          else
+            platform=aarch64-macos
+            sha=b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489
+          fi
+          curl -fL --max-time 120 --retry 3 "https://ziglang.org/download/0.16.0/zig-$platform-0.16.0.tar.xz" -o zig.tar.xz
+          echo "$sha  zig.tar.xz" | shasum -a 256 -c -
+          tar -xf zig.tar.xz
+          echo "$PWD/zig-$platform-0.16.0" >> "$GITHUB_PATH"
       - name: Linux build dependencies
         if: runner.os == 'Linux'
         run: |
