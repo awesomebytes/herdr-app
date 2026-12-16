@@ -63,8 +63,9 @@ jobs:
             done
           else
             for bin in preview/herdr-*; do
-              lipo -verify_arch arm64 "$bin"
+              lipo "$bin" -verify_arch arm64
               codesign --force --sign - "$bin"
+              codesign --verify "$bin"
             done
           fi
           tar -czf herdr-webview-${{ matrix.platform }}.tar.gz preview
