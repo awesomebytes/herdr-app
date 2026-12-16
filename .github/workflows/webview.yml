@@ -12,6 +12,9 @@ jobs:
   build:
     strategy:
       fail-fast: false
+      # Request the preview Mac after Linux packaging. Start the required
+      # macOS test job first when hosted arm64 runners are in short supply.
+      max-parallel: 1
       matrix:
         include:
           - { platform: linux-x86_64, runner: ubuntu-24.04 }

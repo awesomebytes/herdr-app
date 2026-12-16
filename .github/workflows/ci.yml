@@ -52,6 +52,22 @@ jobs:
           manifest-path: target/gpui-base-test-ws/Cargo.toml
           rust-version: ${{ env.RUST_TOOLCHAIN }}
 
+  # The SDK and C++ wrapper are independent of the Rust app. Run the
+  # helper build separately so a slow SDK download cannot stall app tests.
+  windows-cef:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build the sandboxed Windows CEF helper
+        run: |
+          python scripts/build-webview
+          if (!(Test-Path target/webview-helper/Release/herdr-webview.dll)) {
+            throw "Missing Windows CEF client"
+          }
+
   platform-tests:
     strategy:
       fail-fast: false
@@ -103,11 +119,6 @@ jobs:
       - name: Windows build dependencies
         if: runner.os == 'Windows'
         run: echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
-      - name: Build the sandboxed Windows CEF helper
-        if: runner.os == 'Windows'
-        run: |
-          python scripts/build-webview
-          test -s target/webview-helper/Release/herdr-webview.dll
       - name: Keep unchanged sources fresh
         run: scripts/ci-sources restore
       # Compile the screenshot harness everywhere, even without a desktop.
@@ -206,9 +217,9 @@ jobs:
 
   # Keep the required check name stable while requiring every platform and the dependency check.
   test:
-    needs: [platform-tests, dependencies]
+    needs: [platform-tests, dependencies, windows-cef]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: '[ "${{ needs.platform-tests.result }}" = success ] && [ "${{ needs.dependencies.result }}" = success ]'
+      - run: '[ "${{ needs.platform-tests.result }}" = success ] && [ "${{ needs.dependencies.result }}" = success ] && [ "${{ needs.windows-cef.result }}" = success ]'

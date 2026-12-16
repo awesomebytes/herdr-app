@@ -21,19 +21,43 @@ pin = json.loads((source / "versions.json").read_text())[target]
 sdk = Path.home() / ".cache/herdr/cef" / pin["sha256"]
 sdk.mkdir(parents=True, exist_ok=True)
 archive = sdk / pin["archive"]
-if not archive.exists():
+
+
+def verified(path):
+    if not path.is_file():
+        return False
+    checksum = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            checksum.update(chunk)
+    return checksum.hexdigest() == pin["sha256"]
+
+
+if not verified(archive):
+    print(f"Downloading {pin['archive']}", flush=True)
     url = "https://cef-builds.spotifycdn.com/" + archive.name.replace("+", "%2B")
-    subprocess.run(["curl", "-fL", "--retry", "3", url, "-o", archive], check=True)
-checksum = hashlib.sha256()
-with archive.open("rb") as stream:
-    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-        checksum.update(chunk)
-if checksum.hexdigest() != pin["sha256"]:
-    sys.exit(f"CEF checksum mismatch in {archive}")
+    subprocess.run([
+        "curl", "-fLsS", "--connect-timeout", "30", "--max-time", "600",
+        "--retry", "2", "--retry-max-time", "300", url, "-o", archive,
+    ], check=True)
+    if not verified(archive):
+        sys.exit(f"CEF checksum mismatch in {archive}")
+
+print(f"Extracting verified SDK for {target}", flush=True)
 tar = Path(os.environ["SystemRoot"]) / "System32/tar.exe" if os.name == "nt" else "tar"
 subprocess.run([tar, "-xf", archive, "-C", sdk, "--strip-components=1"], check=True)
 env = None if os.name == "nt" else dict(os.environ, CC="clang", CXX="clang++")
-subprocess.run(["cmake", "-S", source, "-B", build, f"-DCEF_ROOT={sdk.as_posix()}",
-                "-DCMAKE_BUILD_TYPE=Release"], env=env, check=True)
-subprocess.run(["cmake", "--build", build, "--config", "Release", "-j", os.getenv("CARGO_BUILD_JOBS", "4")], check=True)
+config = [
+    "cmake", "-S", source, "-B", build, f"-DCEF_ROOT={sdk.as_posix()}",
+    "-DCMAKE_BUILD_TYPE=Release",
+]
+if os.name == "nt":
+    # No ATL controls are needed in a windowless helper.
+    config.append("-DUSE_ATL=OFF")
+print("Configuring CEF helper", flush=True)
+subprocess.run(config, env=env, check=True, timeout=180)
+subprocess.run([
+    "cmake", "--build", build, "--config", "Release",
+    "-j", os.getenv("CARGO_BUILD_JOBS", "4"),
+], check=True)
 print(build / ("Release/herdr-webview.dll" if os.name == "nt" else "herdr-webview"))
