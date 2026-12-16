@@ -43,6 +43,11 @@
   ],
   "components": [
     {
+      "name": "Chromium Embedded Framework (CEF) C++ wrapper",
+      "source": "https://github.com/chromiumembedded/cef (156.0.35+gee5e2fa)",
+      "files": ["licenses/cef.txt"]
+    },
+    {
       "name": "Ghostty (libghostty-vt)",
       "source": "https://github.com/ghostty-org/ghostty/tree/291fd050b9e9c293c8adb6a140742649b7e42d3a",
       "files": [

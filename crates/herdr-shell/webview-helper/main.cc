@@ -1,0 +1,403 @@
+// Private windowless browser process. All CEF objects live on the CEF UI
+// thread. Only the stdin reader crosses threads, posting immutable commands.
+#include <algorithm>
+#include "include/base/cef_callback.h"
+#include "include/base/cef_bind.h"
+#include <cmath>
+#include <filesystem>
+#include <iostream>
+#include <map>
+#include <thread>
+#include "include/cef_browser.h"
+#include "include/cef_client.h"
+#include "include/cef_parser.h"
+#include "include/wrapper/cef_closure_task.h"
+#include "platform.h"
+
+namespace {
+using Browser = CefRefPtr<CefBrowser>;
+using Args = CefRefPtr<CefListValue>;
+class View;
+std::map<int, CefRefPtr<View>> views;
+bool stopping = false;
+
+// ASCII header followed by exactly n bytes, including for arbitrary UTF-8.
+// The host drains the pipe independently of UI presentation.
+void send(int id, const std::string& type, const std::string& value = {}) {
+  std::cout << id << ' ' << type << ' ' << value.size() << '\n'
+            << value << std::flush;
+}
+
+bool allowed(const std::string& url) {
+  return url.starts_with("https://") || url.starts_with("http://") ||
+         url == "about:blank" || url.starts_with("blob:");
+}
+
+class View final : public CefClient,
+                   public CefRenderHandler,
+                   public CefLifeSpanHandler,
+                   public CefDisplayHandler,
+                   public CefLoadHandler,
+                   public CefRequestHandler,
+                   public CefContextMenuHandler,
+                   public CefDownloadHandler {
+ public:
+  explicit View(int id) : id_(id) {}
+  CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
+  CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
+  CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
+  CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
+  CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
+  CefRefPtr<CefContextMenuHandler> GetContextMenuHandler() override {
+    return this;
+  }
+  CefRefPtr<CefDownloadHandler> GetDownloadHandler() override { return this; }
+
+  void GetViewRect(Browser, CefRect& rect) override { rect = bounds_; }
+  bool GetScreenInfo(Browser, CefScreenInfo& info) override {
+    info.device_scale_factor = scale_;
+    info.rect = info.available_rect = bounds_;
+    return true;
+  }
+  void OnPopupSize(Browser, const CefRect& rect) override { popup_ = rect; }
+  void OnPopupShow(Browser browser, bool show) override {
+    if (!show && active(browser))
+      send(id_, "dismiss");
+  }
+  void OnPaint(Browser browser,
+               PaintElementType type,
+               const RectList&,
+               const void* data,
+               int width,
+               int height) override {
+    if (hidden_ || !active(browser))
+      return;
+    const auto bytes = size_t(width) * height * 4;
+    std::cout << id_ << (type == PET_VIEW ? " frame " : " popup ") << bytes
+              << ' ' << width << ' ' << height << ' ' << popup_.x << ' '
+              << popup_.y << '\n';
+    std::cout.write(static_cast<const char*>(data), bytes).flush();
+  }
+
+  // Keep Chromium's real opener relationship. The topmost browser owns
+  // the surface until window.close(), or the user closes it in Herdr.
+  bool OnBeforePopup(Browser,
+                     CefRefPtr<CefFrame>,
+                     int,
+                     const CefString& url,
+                     const CefString&,
+                     WindowOpenDisposition,
+                     bool,
+                     const CefPopupFeatures&,
+                     CefWindowInfo& info,
+                     CefRefPtr<CefClient>& client,
+                     CefBrowserSettings&,
+                     CefRefPtr<CefDictionaryValue>&,
+                     bool*) override {
+    if (closing_ || (!url.empty() && !allowed(url.ToString())))
+      return true;
+    info.SetAsWindowless(kNullWindowHandle);
+    client = this;
+    return false;
+  }
+  void OnAfterCreated(Browser browser) override {
+    if (!pages_.empty())
+      pages_.back()->GetHost()->WasHidden(true);
+    pages_.push_back(browser);
+    if (closing_)
+      browser->GetHost()->CloseBrowser(true);
+    else
+      show();
+  }
+  void OnBeforeClose(Browser browser) override {
+    const bool current = active(browser);
+    std::erase_if(pages_, [&](auto b) { return b->IsSame(browser); });
+    if (pages_.empty()) {
+      views.erase(id_);
+      if (!closing_)
+        send(id_, "failure", "Page closed");
+      if (views.empty() && stopping)
+        CefQuitMessageLoop();
+    } else if (current && !closing_)
+      show();
+  }
+  void close() {
+    closing_ = true;
+    auto pages = pages_;
+    for (auto& page : pages)
+      page->GetHost()->CloseBrowser(true);
+  }
+
+  void OnTitleChange(Browser b, const CefString& value) override {
+    titles_[b->GetIdentifier()] = value.ToString();
+    if (active(b))
+      send(id_, "title", value.ToString());
+  }
+  void OnAddressChange(Browser b,
+                       CefRefPtr<CefFrame> f,
+                       const CefString& url) override {
+    if (active(b) && f->IsMain())
+      send(id_, "url", url.ToString());
+  }
+  void OnLoadingStateChange(Browser b,
+                            bool loading,
+                            bool back,
+                            bool forward) override {
+    if (active(b))
+      send(id_, "load", std::to_string(loading + 2 * back + 4 * forward));
+  }
+  void OnLoadError(Browser b,
+                   CefRefPtr<CefFrame> frame,
+                   ErrorCode code,
+                   const CefString& text,
+                   const CefString&) override {
+    if (active(b) && frame->IsMain() && code != ERR_ABORTED)
+      send(id_, "error", text.ToString());
+  }
+  bool OnBeforeBrowse(Browser,
+                      CefRefPtr<CefFrame> frame,
+                      CefRefPtr<CefRequest> request,
+                      bool,
+                      bool) override {
+    return frame->IsMain() && !allowed(request->GetURL().ToString());
+  }
+  void OnRenderProcessTerminated(Browser b,
+                                 TerminationStatus,
+                                 int,
+                                 const CefString&) override {
+    if (active(b))
+      send(id_, "failure", "Chromium renderer stopped");
+  }
+  bool GetAuthCredentials(Browser,
+                          const CefString&,
+                          bool,
+                          const CefString& host,
+                          int port,
+                          const CefString&,
+                          const CefString&,
+                          CefRefPtr<CefAuthCallback> cb) override {
+    CefPostTask(TID_UI, base::BindOnce(
+                            &request_credentials,
+                            host.ToString() + ":" + std::to_string(port), cb));
+    return true;
+  }
+  void OnBeforeContextMenu(Browser b,
+                           CefRefPtr<CefFrame>,
+                           CefRefPtr<CefContextMenuParams> params,
+                           CefRefPtr<CefMenuModel> model) override {
+    model->Clear();
+    if (active(b))
+      send(id_, "menu", params->GetLinkUrl().ToString());
+  }
+  bool OnBeforeDownload(Browser,
+                        CefRefPtr<CefDownloadItem>,
+                        const CefString& suggested,
+                        CefRefPtr<CefBeforeDownloadCallback> cb) override {
+    namespace fs = std::filesystem;
+    auto name = fs::path(suggested.ToString()).filename();
+    if (name.empty() || name.string().starts_with("."))
+      name = "download";
+    auto dir = fs::path(getenv("HOME")) / "Downloads";
+    std::error_code error;
+    fs::create_directories(dir, error);
+    if (error) {
+      send(id_, "error", "Cannot create Downloads directory");
+      return true;
+    }
+    auto file = dir / name;
+    for (int i = 1; fs::exists(file, error) && i < 10000; i++)
+      file = dir / (std::to_string(i) + "-" + name.string());
+    if (!error && !fs::exists(file, error))
+      cb->Continue(file.string(), false);
+    return true;
+  }
+
+  void command(const std::string& op, Args a) {
+    if (op == "close") {
+      close();
+      return;
+    }
+    if (pages_.empty())
+      return;
+    auto browser = pages_.back();
+    auto host = browser->GetHost();
+    auto frame = browser->GetFocusedFrame();
+    const auto text = a->GetSize() > 2 ? a->GetString(2) : CefString();
+    if (op == "navigate" && allowed(text.ToString()))
+      browser->GetMainFrame()->LoadURL(text);
+    else if (op == "back")
+      browser->GoBack();
+    else if (op == "forward")
+      browser->GoForward();
+    else if (op == "reload")
+      browser->Reload();
+    else if (op == "stop")
+      browser->StopLoad();
+    else if (op == "closePopup" && pages_.size() > 1)
+      host->CloseBrowser(true);
+    else if (op == "zoom")
+      host->SetZoomLevel(std::log(a->GetDouble(2)) / std::log(1.2));
+    else if (op == "find") {
+      if (text.empty())
+        host->StopFinding(true);
+      else
+        host->Find(text, a->GetBool(3), false, text == search_);
+      search_ = text;
+    } else if (op == "focus") {
+      focus_ = a->GetBool(2);
+      if (!focus_)
+        host->ImeCancelComposition();
+      host->SetFocus(focus_);
+    } else if (op == "hide") {
+      hidden_ = true;
+      host->WasHidden(true);
+    } else if (op == "size") {
+      bounds_ = CefRect(0, 0, a->GetInt(2), a->GetInt(3));
+      scale_ = a->GetDouble(4);
+      if (hidden_)
+        host->WasHidden(false);
+      hidden_ = false;
+      host->NotifyScreenInfoChanged();
+      host->WasResized();
+      host->Invalidate(PET_VIEW);
+    } else if (op == "mouse") {
+      CefMouseEvent e;
+      e.x = a->GetInt(3);
+      e.y = a->GetInt(4);
+      e.modifiers = a->GetInt(5);
+      if (text == "move" || text == "leave")
+        host->SendMouseMoveEvent(e, text == "leave");
+      else if (text == "wheel")
+        host->SendMouseWheelEvent(e, a->GetInt(6), a->GetInt(7));
+      else
+        host->SendMouseClickEvent(
+            e, static_cast<cef_mouse_button_type_t>(a->GetInt(6)), text == "up",
+            a->GetInt(7));
+    } else if (op == "key") {
+      CefKeyEvent e;
+      e.type = a->GetBool(2) ? KEYEVENT_RAWKEYDOWN : KEYEVENT_KEYUP;
+      e.windows_key_code = a->GetInt(3);
+      e.modifiers = a->GetInt(4);
+      host->SendKeyEvent(e);
+      if (e.type == KEYEVENT_RAWKEYDOWN) {
+        auto chars = a->GetString(5);
+        for (size_t i = 0; i < chars.length(); i++) {
+          e.type = KEYEVENT_CHAR;
+          e.windows_key_code = e.character = e.unmodified_character =
+              chars.c_str()[i];
+          host->SendKeyEvent(e);
+        }
+      }
+    } else if (op == "commit")
+      host->ImeCommitText(text, CefRange::InvalidRange(), 0);
+    else if (op == "preedit")
+      host->ImeSetComposition(text, {}, CefRange::InvalidRange(),
+                              CefRange(text.length(), text.length()));
+    else if (op == "unmark")
+      host->ImeCancelComposition();
+    else if (op == "copy" && frame)
+      frame->Copy();
+    else if (op == "cut" && frame)
+      frame->Cut();
+    else if (op == "paste" && frame)
+      frame->Paste();
+    else if (op == "selectAll" && frame)
+      frame->SelectAll();
+  }
+
+ private:
+  bool active(Browser b) const {
+    return !pages_.empty() && pages_.back()->IsSame(b);
+  }
+  void show() {
+    auto b = pages_.back();
+    auto h = b->GetHost();
+    h->WasHidden(hidden_);
+    h->SetFocus(focus_);
+    h->WasResized();
+    h->Invalidate(PET_VIEW);
+    send(id_, "dismiss");
+    send(id_, "depth", std::to_string(pages_.size() - 1));
+    send(id_, "url", b->GetMainFrame()->GetURL().ToString());
+    send(id_, "title", titles_[b->GetIdentifier()]);
+    OnLoadingStateChange(b, b->IsLoading(), b->CanGoBack(), b->CanGoForward());
+  }
+  const int id_;
+  CefRect bounds_{0, 0, 800, 600}, popup_;
+  float scale_ = 1;
+  bool hidden_ = false, focus_ = false, closing_ = false;
+  std::vector<Browser> pages_;
+  std::map<int, std::string> titles_;
+  CefString search_;
+  IMPLEMENT_REFCOUNTING(View);
+};
+
+void dispatch(std::string line) {
+  if (line.empty()) {
+    stopping = true;
+    if (views.empty())
+      CefQuitMessageLoop();
+    auto all = views;
+    for (auto& [id, view] : all)
+      view->close();
+    return;
+  }
+  auto command = CefParseJSON(line, JSON_PARSER_RFC);
+  if (!command || command->GetType() != VTYPE_LIST)
+    return;
+  auto args = command->GetList();
+  int id = args->GetInt(0);
+  auto op = args->GetString(1).ToString();
+  if (op == "open") {
+    auto view = views[id] = new View(id);
+    CefWindowInfo info;
+    info.SetAsWindowless(kNullWindowHandle);
+    CefBrowserSettings settings;
+    settings.windowless_frame_rate = 60;
+    if (!CefBrowserHost::CreateBrowserSync(info, view, args->GetString(2),
+                                           settings, nullptr, nullptr)) {
+      views.erase(id);
+      send(id, "failure", "Could not create browser");
+    }
+  } else if (auto it = views.find(id); it != views.end())
+    it->second->command(op, args);
+}
+
+class App final : public CefApp, public CefBrowserProcessHandler {
+ public:
+  CefRefPtr<CefBrowserProcessHandler> GetBrowserProcessHandler() override {
+    return this;
+  }
+  void OnContextInitialized() override {
+    std::thread([] {
+      std::string line;
+      while (std::getline(std::cin, line))
+        CefPostTask(TID_UI, base::BindOnce(&dispatch, std::move(line)));
+      CefPostTask(TID_UI, base::BindOnce(&dispatch, std::string()));
+    }).detach();
+  }
+
+ private:
+  IMPLEMENT_REFCOUNTING(App);
+};
+}  // namespace
+int main(int argc, char** argv) {
+  prepare_platform();
+  CefMainArgs args(argc, argv);
+  int code = CefExecuteProcess(args, nullptr, nullptr);
+  if (code >= 0)
+    return code;
+  CefSettings settings;
+  configure_platform(settings);
+  settings.windowless_rendering_enabled = true;
+  CefString(&settings.root_cache_path) = getenv("HERDR_CEF_PROFILE");
+  if (getenv("HERDR_CEF_PERSIST")) {
+    CefString(&settings.cache_path) = getenv("HERDR_CEF_PROFILE");
+    settings.persist_session_cookies = true;
+  }
+  if (!CefInitialize(args, settings, new App(), nullptr))
+    return 1;
+  CefRunMessageLoop();
+  CefShutdown();
+  return 0;
+}

@@ -45,6 +45,11 @@ quickjs-jit-stdlib = { version = "0.12.7", git = "https://github.com/longbridge/
 # version as `gpui-base`'s, because the two exchange `jiff::civil::Date` values.
 jiff = "1.0"
 cap-std = "4.0.3"
+mime_guess = "2"
+percent-encoding = "2"
+url = "2"
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
 async-channel = "2.5"
 sha2 = "0.10"
 wait-timeout = "0.2"
@@ -81,7 +86,6 @@ usvg = { version = "0.46", default-features = false }
 tracing = "0.1.41"
 
 [dev-dependencies]
-tempfile = "3"
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 
 [target.'cfg(unix)'.dependencies]

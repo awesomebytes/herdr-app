@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Build only the optional Chromium helper. No SDK is needed for cargo build."""
+import hashlib
+import json
+import os
+import platform
+from pathlib import Path
+import subprocess
+import sys
+
+root = Path(__file__).resolve().parents[1]
+source = root / "crates/herdr-shell/webview-helper"
+build = root / "target/webview-helper"
+target = sys.platform + ("arm64" if platform.machine() in ("arm64", "aarch64") else "64")
+target = {"darwin64": "macosx64", "darwinarm64": "macosarm64"}.get(target, target)
+pin = json.loads((source / "versions.json").read_text())[target]
+sdk = Path.home() / ".cache/herdr/cef" / pin["sha256"]
+sdk.mkdir(parents=True, exist_ok=True)
+archive = sdk / pin["archive"]
+if not archive.exists():
+    url = "https://cef-builds.spotifycdn.com/" + archive.name.replace("+", "%2B")
+    subprocess.run(["curl", "-fL", "--retry", "3", url, "-o", archive], check=True)
+checksum = hashlib.sha256()
+with archive.open("rb") as stream:
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        checksum.update(chunk)
+if checksum.hexdigest() != pin["sha256"]:
+    sys.exit(f"CEF checksum mismatch in {archive}")
+subprocess.run(["tar", "-xf", archive, "-C", sdk, "--strip-components=1"], check=True)
+env = dict(os.environ, CC="clang", CXX="clang++")
+subprocess.run(["cmake", "-S", source, "-B", build, f"-DCEF_ROOT={sdk}",
+                "-DCMAKE_BUILD_TYPE=Release"], env=env, check=True)
+subprocess.run(["cmake", "--build", build, "-j", os.getenv("CARGO_BUILD_JOBS", "4")], check=True)
+print(build / "herdr-webview")
