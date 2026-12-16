@@ -1,0 +1,68 @@
+name: webview builds
+on:
+  push:
+    branches: [webview]
+permissions:
+  contents: read
+concurrency:
+  group: webview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x86_64, runner: ubuntu-24.04 }
+          - { platform: macos-aarch64, runner: macos-15 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.95.0
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.16.0
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          scripts/ci-apt pkg-config clang libclang-dev libgtk-3-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev mesa-vulkan-drivers libfontconfig-dev libfreetype-dev
+      - name: Build portable CEF helper
+        run: scripts/build-webview
+      - name: Build app including native WebKit on macOS
+        run: cargo build --release --locked
+      - name: Package side-by-side preview
+        run: |
+          mkdir -p preview/browser
+          cp LICENSE THIRD-PARTY-NOTICES preview/
+          cp examples/browser/* preview/browser/
+          cp target/release/herdr-app target/webview-helper/herdr-webview preview/
+          if [ "$RUNNER_OS" = Linux ]; then
+            for bin in preview/herdr-*; do
+              version=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)
+              echo "$bin requires $version"
+              test "$(printf '%s\n' "$version" GLIBC_2.39 | sort -V | tail -1)" = GLIBC_2.39
+            done
+          else
+            for bin in preview/herdr-*; do
+              lipo -verify_arch arm64 "$bin"
+              codesign --force --sign - "$bin"
+            done
+          fi
+          tar -czf herdr-webview-${{ matrix.platform }}.tar.gz preview
+          shasum -a 256 *.tar.gz | tee SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: herdr-webview-${{ matrix.platform }}
+          path: |
+            *.tar.gz
+            SHA256SUMS
+          if-no-files-found: error
