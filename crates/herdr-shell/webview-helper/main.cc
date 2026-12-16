@@ -86,7 +86,7 @@ class View final : public CefClient,
                      int,
                      const CefString& url,
                      const CefString&,
-                     WindowOpenDisposition,
+                     CefLifeSpanHandler::WindowOpenDisposition,
                      bool,
                      const CefPopupFeatures&,
                      CefWindowInfo& info,
@@ -293,10 +293,11 @@ class View final : public CefClient,
       }
     } else if (op == "commit")
       host->ImeCommitText(text, CefRange::InvalidRange(), 0);
-    else if (op == "preedit")
+    else if (op == "preedit") {
+      const auto end = static_cast<uint32_t>(text.length());
       host->ImeSetComposition(text, {}, CefRange::InvalidRange(),
-                              CefRange(text.length(), text.length()));
-    else if (op == "unmark")
+                              CefRange(end, end));
+    } else if (op == "unmark")
       host->ImeCancelComposition();
     else if (op == "copy" && frame)
       frame->Copy();
