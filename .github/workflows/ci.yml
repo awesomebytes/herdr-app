@@ -160,6 +160,13 @@ jobs:
           ./scripts/test-uninstall-windows.ps1
       # Windows runners lack an interactive desktop. Linux uses headless Vulkan
       # in the suite above; macOS exercises the native window renderer here.
+      - name: Load local HTML through the WKWebView bridge
+        if: runner.os == 'macOS'
+        timeout-minutes: 2
+        run: |
+          clang -fobjc-arc -framework Foundation -framework AppKit -framework WebKit \
+            tests/webview_macos.m -o target/webview-smoke
+          target/webview-smoke
       - name: Screenshot pixels
         if: runner.os == 'macOS'
         timeout-minutes: 5
