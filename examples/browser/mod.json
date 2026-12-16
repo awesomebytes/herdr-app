@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "focusable": true,
+  "link_handlers": [
+    {"kind": "file", "pattern": "(?i)\\.html?$"},
+    {"kind": "url", "pattern": "(?i)^https?://"}
+  ]
+}
