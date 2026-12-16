@@ -59,10 +59,10 @@ downloads a pinned CEF archive, verifies SHA-256 and extracts it under
 setuid sandbox supplied by a system Chromium or Chrome installation.
 Keep the sandbox enabled. Update the CEF pins and helper together.
 
-Windows x64 uses the same CEF backend. With Python 3, CMake and Visual
+Windows x64 uses the same CEF backend. With Python 3.12+, CMake and Visual
 Studio 2022 C++ tools, run `python scripts/build-webview`. Place
 `target/webview-helper/Release/herdr-webview.dll` beside `herdr-app.exe`.
-The app uses Windows tar to extract the verified archive and hard links on
+The app extracts the verified archive in process and uses hard links on
 NTFS to stage the CEF console bootstrap and runtime. Profile directories
 use SHA-256 of the name so Windows case folding cannot merge profiles.
 

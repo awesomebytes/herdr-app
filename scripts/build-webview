@@ -7,6 +7,7 @@ import platform
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 
 root = Path(__file__).resolve().parents[1]
 source = root / "crates/herdr-shell/webview-helper"
@@ -44,8 +45,15 @@ if not verified(archive):
         sys.exit(f"CEF checksum mismatch in {archive}")
 
 print(f"Extracting verified SDK for {target}", flush=True)
-tar = Path(os.environ["SystemRoot"]) / "System32/tar.exe" if os.name == "nt" else "tar"
-subprocess.run([tar, "-xf", archive, "-C", sdk, "--strip-components=1"], check=True)
+if os.name == "nt":
+    # Windows tar may depend on a separate xz.exe on PATH.
+    with tarfile.open(archive, "r:xz") as package:
+        for member in package:
+            _, _, name = member.name.partition("/")
+            if name:
+                package.extract(member.replace(name=name), sdk, filter="data")
+else:
+    subprocess.run(["tar", "-xf", archive, "-C", sdk, "--strip-components=1"], check=True)
 env = None if os.name == "nt" else dict(os.environ, CC="clang", CXX="clang++")
 config = [
     "cmake", "-S", source, "-B", build, f"-DCEF_ROOT={sdk.as_posix()}",

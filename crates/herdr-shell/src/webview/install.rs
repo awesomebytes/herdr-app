@@ -6,7 +6,6 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::Command,
     sync::Mutex,
     time::Duration,
 };
@@ -73,27 +72,19 @@ pub(super) fn install(data: &Path, mut status: impl FnMut(&str)) -> Result<PathB
         "Chromium checksum mismatch"
     );
     status("Installing Chromium…");
-    let stage = temp.path().join("engine");
-    fs::create_dir(&stage)?;
-    #[cfg(windows)]
-    let mut tar = {
-        use std::os::windows::process::CommandExt;
-        let system = std::env::var_os("SystemRoot").context("Missing SystemRoot")?;
-        let mut tar = Command::new(PathBuf::from(system).join("System32/tar.exe"));
-        tar.creation_flags(0x08000000); // CREATE_NO_WINDOW
-        tar
-    };
-    #[cfg(unix)]
-    let mut tar = Command::new("/usr/bin/tar");
-    let result = tar
-        .arg("-xf")
-        .arg(archive)
-        .arg("-C")
-        .arg(&stage)
-        .arg("--strip-components=1")
-        .status()
+    // The pinned SDK has one top-level directory matching the archive.
+    // Use one decoder everywhere. Windows tar can require an external xz.
+    let input = std::io::BufReader::new(fs::File::open(&archive)?);
+    let decoded = lzma_rust2::XzReader::new(input, false);
+    tar::Archive::new(decoded)
+        .unpack(temp.path())
         .context("Cannot extract Chromium")?;
-    ensure!(result.success(), "Chromium extraction failed");
+    let directory = pin
+        .archive
+        .strip_suffix(".tar.xz")
+        .context("Invalid CEF archive name")?;
+    let stage = temp.path().join(directory);
+    ensure!(stage.join("Release").is_dir(), "Missing Chromium runtime");
     fs::write(stage.join("ready"), &pin.sha256)?;
     if let Err(e) = fs::rename(&stage, &root)
         && !root.join("ready").exists()
