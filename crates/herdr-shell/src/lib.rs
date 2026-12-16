@@ -58,6 +58,8 @@ pub(crate) mod assets;
 pub(crate) mod capability;
 mod component;
 mod component_registry;
+#[cfg(feature = "quickjs")]
+pub mod webview;
 mod input_tokens;
 // HERDR: syntax highlighting shipped with script editors.
 mod syntax;

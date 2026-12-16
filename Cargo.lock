@@ -3611,6 +3611,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "cap-std",
+ "cc",
  "gpui-base",
  "gpui-fps",
  "gpui-pre",

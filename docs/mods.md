@@ -28,3 +28,38 @@ Mods can run programs, read files and use the network. Only install code you tru
 See [security and privacy](security.md).
 
 [Back to Herdr](../README.md)
+
+## Web pages
+
+On Linux and macOS import `WebViewState` and `webview` from `gpui-component`.
+Create the state in the mod's init method. Use one retained state per page.
+Render `new webview(this.page, onChange)` in a block with a definite size.
+The callback receives URL, title, loading, back and forward availability,
+error text and whether a popup is open, in that order. Treat URLs and titles
+as untrusted input. State methods include `navigate(url)`, `back()`,
+`forward()`, `reload()`, `stop()`, `zoom(factor)` (0.25 to 5),
+`find(text, forward?)` and `closePopup()`. A popup takes over the same
+rectangle until it closes. It retains its opener.
+
+Use `WebViewState("https://example.org/", "docs")` to share a named profile
+across views and restarts. Names are case sensitive and allow 1 to 64 ASCII
+letters, digits, hyphens or underscores. Only use trusted mods. Other mods
+in this app can request the same profile. Empty or omitted names are private.
+For local content use `WebViewState("index.html", "", "/absolute/report")`.
+Each such view serves files under its root at a temporary loopback URL.
+Keep the root small and free of secrets. Relative imports, styles and fetch
+work. Avoid sharing the URL, which grants access until the view closes.
+
+Linux needs the optional Chromium helper. Install CMake, Clang, GTK 3
+development files and Python 3, run `scripts/build-webview` and place
+`target/webview-helper/herdr-webview` beside the app binary. The first view
+downloads a pinned CEF archive, verifies SHA-256 and extracts it under
+`$HERDR_APP_HOME/data/webview/engines`. Named profiles live under
+`data/webview/profiles`. Chromium needs user namespaces or the root-owned
+setuid sandbox supplied by a system Chromium or Chrome installation.
+Keep the sandbox enabled. Update the CEF pins and helper together.
+
+macOS uses WKWebView. Named profiles require macOS 14. Set
+`HERDR_WEBVIEW_ENGINE=cef` before launching to try the optional helper on
+macOS. Engines keep separate data stores. Login and hardware authentication
+depend on the site, OS and engine. Offer a system browser action.

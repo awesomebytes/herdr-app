@@ -529,7 +529,7 @@ export interface LinkClick {
   };
 }
 
-/** Signature of the named handleLink export from link.js. */
+/** Signature of the named handleLink export from link.js. To embed a page, open a tab with a mod that renders gpui-component.webview. */
 export type HandleLink = (click: LinkClick) => "handled" | "pass" | Promise<"handled" | "pass">;
 
 /** The props this copy of the mod was given in the layout (or overlay).

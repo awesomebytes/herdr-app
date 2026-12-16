@@ -1,0 +1,257 @@
+//! Portable offscreen transport. The reader drains Chromium independently
+//! of GPUI. Only a bounded number of full-size frames may be queued.
+use super::{Backend, Event, install};
+use anyhow::{Context, Result, ensure};
+use async_channel::{Receiver, Sender};
+use serde_json::{Value, json};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicI32, Ordering},
+    },
+    thread,
+};
+
+type Routes = Arc<Mutex<HashMap<i32, Sender<Event>>>>;
+struct Process {
+    tx: Sender<Vec<u8>>,
+    routes: Routes,
+}
+thread_local! {
+    static PROCESSES: RefCell<HashMap<PathBuf,Weak<Process>>>=RefCell::default();
+}
+pub(super) struct Cef {
+    id: i32,
+    process: Arc<Process>,
+}
+
+impl Cef {
+    pub fn start(data: PathBuf, profile: &str, url: &str, events: Sender<Event>) -> Self {
+        static NEXT: AtomicI32 = AtomicI32::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let persistent = !profile.is_empty();
+        let path = data.join("profiles").join(if persistent {
+            profile.to_owned()
+        } else {
+            uuid::Uuid::new_v4().to_string()
+        });
+        let process = PROCESSES.with_borrow_mut(|processes| {
+            processes.retain(|_, p| p.strong_count() > 0);
+            if persistent
+                && let Some(process) = processes.get(&path).and_then(Weak::upgrade)
+                && !process.tx.is_closed()
+            {
+                process.routes.lock().unwrap().insert(id, events);
+                return process;
+            }
+            let (tx, rx) = async_channel::bounded(1024);
+            let routes = Arc::new(Mutex::new(HashMap::from([(id, events)])));
+            let process = Arc::new(Process {
+                tx,
+                routes: routes.clone(),
+            });
+            processes.insert(path.clone(), Arc::downgrade(&process));
+            let weak = Arc::downgrade(&process);
+            thread::spawn(move || {
+                let result = run(&data, &path, persistent, &routes, rx);
+                if let Some(p) = weak.upgrade() {
+                    p.tx.close();
+                }
+                let message = match result {
+                    Err(e) => format!("{e:#}"),
+                    Ok(()) => "Chromium exited".to_owned(),
+                };
+                let sinks = std::mem::take(&mut *routes.lock().unwrap());
+                for (_, sink) in sinks {
+                    let _ = sink.send_blocking(Event::Info("failure".into(), message.clone()));
+                }
+            });
+            process
+        });
+        let cef = Self { id, process };
+        cef.send(json!(["open", url]));
+        cef
+    }
+}
+
+impl Backend for Cef {
+    fn send(&self, mut cmd: Value) {
+        let args = cmd.as_array_mut().expect("webview command");
+        let transient = args.get(1) == Some(&json!("move"));
+        args.insert(0, json!(self.id));
+        let mut bytes = serde_json::to_vec(&cmd).unwrap();
+        bytes.push(b'\n');
+        if self.process.tx.try_send(bytes).is_err() && !transient {
+            if let Some(sink) = self.process.routes.lock().unwrap().get(&self.id) {
+                let _ = sink.try_send(Event::Info(
+                    "failure".into(),
+                    "Chromium is unavailable".into(),
+                ));
+            }
+        }
+    }
+}
+impl Drop for Cef {
+    fn drop(&mut self) {
+        self.send(json!(["close"]));
+        self.process.routes.lock().unwrap().remove(&self.id);
+    }
+}
+
+fn run(
+    data: &Path,
+    path: &Path,
+    persistent: bool,
+    routes: &Routes,
+    rx: Receiver<Vec<u8>>,
+) -> Result<()> {
+    let helper = std::env::current_exe()?.with_file_name("herdr-webview");
+    ensure!(
+        helper.is_file(),
+        "Missing herdr-webview helper. Install it beside herdr-app."
+    );
+    let engine = install::install(&data.join("engines"), |message| {
+        for events in routes.lock().unwrap().values() {
+            let _ = events.try_send(Event::Info("status".into(), message.to_owned()));
+        }
+    })?;
+    if rx.is_closed() {
+        return Ok(());
+    }
+    let scratch = tempfile::tempdir_in(data)?;
+    let mut command = launch(&helper, &engine, scratch.path())?;
+    if persistent {
+        fs::create_dir_all(path)?;
+        command
+            .env("HERDR_CEF_PERSIST", "1")
+            .env("HERDR_CEF_PROFILE", path.canonicalize()?);
+    } else {
+        command.env_remove("HERDR_CEF_PERSIST").env(
+            "HERDR_CEF_PROFILE",
+            scratch.path().canonicalize()?.join("private"),
+        );
+    }
+    let mut child = command
+        .env("HERDR_CEF_ROOT", &engine)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    thread::spawn(move || {
+        while let Ok(line) = rx.recv_blocking() {
+            if input.write_all(&line).is_err() {
+                break;
+            }
+        }
+    });
+    let result = (|| -> Result<()> {
+        while let Some((id, event)) = read_event(&mut output)? {
+            let sink = routes.lock().unwrap().get(&id).cloned();
+            if let Some(sink) = sink {
+                let _ = sink.send_blocking(event);
+            }
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    result?;
+    ensure!(
+        status.success(),
+        "Chromium stopped ({status}). Check sandbox and library availability."
+    );
+    Ok(())
+}
+
+fn read_event(reader: &mut impl BufRead) -> Result<Option<(i32, Event)>> {
+    let mut line = String::new();
+    if reader.take(256).read_line(&mut line)? == 0 {
+        return Ok(None);
+    }
+    let mut parts = line.split_whitespace();
+    let id = parts.next().context("Missing id")?.parse()?;
+    let kind = parts.next().context("Missing event")?;
+    let len: usize = parts.next().context("Missing length")?.parse()?;
+    ensure!(
+        line.ends_with('\n') && len <= 128 * 1024 * 1024,
+        "Invalid helper packet"
+    );
+    let event = if matches!(kind, "frame" | "popup") {
+        let mut number =
+            || -> Result<i32> { Ok(parts.next().context("Missing geometry")?.parse()?) };
+        let (width, height, x, y) = (number()?, number()?, number()?, number()?);
+        ensure!(
+            (1..=16384).contains(&width)
+                && (1..=16384).contains(&height)
+                && width as usize * height as usize * 4 == len,
+            "Invalid frame dimensions"
+        );
+        let mut pixels = vec![0; len];
+        reader.read_exact(&mut pixels)?;
+        Event::Paint {
+            width: width as u32,
+            height: height as u32,
+            pixels,
+            popup: (kind == "popup").then_some((x, y)),
+        }
+    } else {
+        ensure!(len <= 1024 * 1024, "Oversized event");
+        let mut bytes = vec![0; len];
+        reader.read_exact(&mut bytes)?;
+        Event::Info(kind.to_owned(), String::from_utf8(bytes)?)
+    };
+    Ok(Some((id, event)))
+}
+
+#[cfg(target_os = "linux")]
+fn launch(helper: &Path, engine: &Path, run: &Path) -> Result<Command> {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    // Chromium also discovers resources and the SUID sandbox relative to
+    // the executable. Do not modify the shared, verified SDK on app updates.
+    for folder in ["Release", "Resources"] {
+        for item in fs::read_dir(engine.join(folder))? {
+            let item = item?;
+            if item.file_name() != "chrome-sandbox" {
+                symlink(item.path().canonicalize()?, run.join(item.file_name()))?;
+            }
+        }
+    }
+    for path in [
+        "/usr/lib/chromium/chrome-sandbox",
+        "/opt/google/chrome/chrome-sandbox",
+    ] {
+        if let Ok(meta) = fs::metadata(path)
+            && meta.uid() == 0
+            && meta.mode() & 0o4777 == 0o4755
+        {
+            symlink(path, run.join("chrome-sandbox"))?;
+            break;
+        }
+    }
+    let exe = run.join("herdr-webview");
+    fs::copy(helper, &exe)?;
+    let mut cmd = Command::new(exe);
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|s| !s.is_empty());
+    cmd.env("LD_LIBRARY_PATH", run.canonicalize()?)
+        .arg("--gtk-version=3")
+        .arg(if wayland {
+            "--ozone-platform=wayland"
+        } else {
+            "--ozone-platform=x11"
+        });
+    Ok(cmd)
+}
+
+#[cfg(target_os = "macos")]
+fn launch(helper: &Path, _: &Path, _: &Path) -> Result<Command> {
+    Ok(Command::new(helper))
+}

@@ -68,6 +68,10 @@ pub fn app_dir() -> PathBuf {
     env("HERDR_APP_HOME").unwrap_or_else(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| os_home().join(".config")).join("herdr-app"))
 }
 
+pub fn components() -> herdr_shell::FrozenComponentRegistry {
+    herdr_shell::webview::registry(app_dir().join("data/webview"))
+}
+
 pub fn mods_dir() -> PathBuf {
     app_dir().join("mods")
 }
@@ -106,7 +110,7 @@ pub fn write_workspace() -> std::io::Result<()> {
         let _ = std::fs::remove_file(dir.join("CLAUDE.md"));
     }
     write_if_changed(&dir.join("herdr.d.ts"), DECLARATIONS)?;
-    let types = herdr_shell::type_declarations(&herdr_shell::FrozenComponentRegistry::default());
+    let types = herdr_shell::type_declarations(&components());
     write_if_changed(&dir.join("gpui-kit.d.ts"), &types)?;
     let _ = std::fs::remove_dir_all(frame_dir());
     for (path, bytes) in FRAME_MODS {
@@ -1696,7 +1700,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
 
 /// The runtime's base layer, themed from settings.json.
 pub fn init(cx: &mut App) {
-    herdr_shell::init(cx);
+    herdr_shell::init_with_components(cx, &components());
     apply_theme(cx);
 }
 
