@@ -124,6 +124,7 @@ pub fn registry(data: PathBuf) -> FrozenComponentRegistry {
                 let cmd = match (op, args) {
                     ("navigate", [Data::String(url)]) => json!([op, page.resolve(url)?]),
                     ("zoom", [Data::Number(scale)]) if (0.25..=5.).contains(scale) => {
+                        page.zoom = Some(*scale);
                         json!([op, scale])
                     }
                     ("find", [Data::String(query)]) => json!([op, query, true]),
@@ -212,9 +213,12 @@ struct Page {
     mouse: Point<Pixels>,
     marked: String,
     generation: u64,
+    zoom: Option<f64>,
 }
 impl Page {
     fn new(options: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.on_release_in(window, |s, window, cx| s.clear_frames(window, cx))
+            .detach();
         let focus = cx.focus_handle();
         cx.on_focus(&focus, window, |s, _, _| s.send(json!(["focus", true])))
             .detach();
@@ -241,8 +245,19 @@ impl Page {
             mouse: Point::default(),
             marked: String::new(),
             generation: 0,
+            zoom: None,
         }
     }
+    fn clear_frames(&mut self, window: &mut Window, cx: &mut App) {
+        if let Some(image) = self.image.take() {
+            cx.drop_image(image, Some(window));
+        }
+        if let Some((_, image)) = self.popup.take() {
+            cx.drop_image(image, Some(window));
+        }
+        self.menu = None;
+    }
+
     fn resolve(&self, url: &str) -> Result<String> {
         if let Some(root) = &self.local
             && !url.starts_with("https://")
@@ -371,6 +386,8 @@ impl Page {
                         self.nav.forward = flags & 4 != 0;
                         if self.nav.loading {
                             self.nav.error.clear();
+                        } else if let Some(scale) = self.zoom {
+                            self.send(json!(["zoom", scale]));
                         }
                     }
                     "error" => self.nav.error = text,
@@ -379,6 +396,9 @@ impl Page {
                         self.status = text.clone();
                         self.nav.error = text;
                         self.backend = None;
+                        self.clear_frames(window, cx);
+                        self.marked.clear();
+                        self.nav.loading = false;
                     }
                     "status" => {
                         self.status = text;
@@ -471,6 +491,11 @@ impl Render for Page {
                             s.failed = false;
                             s.generation += 1;
                             s.size = None;
+                            if !s.nav.popup
+                                && let Ok(url) = address(&s.nav.url)
+                            {
+                                s.options.initial = url;
+                            }
                             s.nav = Navigation::default();
                             s.status = "Starting browser…".into();
                             cx.notify();

@@ -7,11 +7,11 @@ use std::{
     ptr::NonNull,
 };
 
-type Listener = unsafe extern "C" fn(*const Sender<Event>, *const c_char, *const c_char);
+type Listener = unsafe extern "C" fn(*const c_void, *const c_char, *const c_char);
 unsafe extern "C" {
     fn herdr_wk_create(
         profile: *const c_char,
-        context: *const Sender<Event>,
+        context: *const c_void,
         listener: Listener,
     ) -> *mut c_void;
     fn herdr_wk_view(controller: *mut c_void) -> *mut c_void;
@@ -41,15 +41,12 @@ impl Backend for WebKit {
         Some(self.view.clone())
     }
 }
-unsafe extern "C" fn receive(
-    context: *const Sender<Event>,
-    kind: *const c_char,
-    text: *const c_char,
-) {
+unsafe extern "C" fn receive(context: *const c_void, kind: *const c_char, text: *const c_char) {
     // Synchronous WK delegate callback. Strings are valid until it returns.
     unsafe {
         let decode = |s| CStr::from_ptr(s).to_string_lossy().into_owned();
-        let _ = (*context).try_send(Event::Info(decode(kind), decode(text)));
+        let _ =
+            (*context.cast::<Sender<Event>>()).try_send(Event::Info(decode(kind), decode(text)));
     }
 }
 pub(super) fn start(
@@ -71,8 +68,14 @@ pub(super) fn start(
     let id = CString::new(profile)?;
     let events = Box::new(events);
     // Controller owns an unattached NSView. NativeView attaches and retains it.
-    let raw = NonNull::new(unsafe { herdr_wk_create(id.as_ptr(), events.as_ref(), receive) })
-        .ok_or_else(|| anyhow::anyhow!("Named profiles require macOS 14 or later"))?;
+    let raw = NonNull::new(unsafe {
+        herdr_wk_create(
+            id.as_ptr(),
+            std::ptr::from_ref(events.as_ref()).cast(),
+            receive,
+        )
+    })
+    .ok_or_else(|| anyhow::anyhow!("Named profiles require macOS 14 or later"))?;
     let controller = Controller {
         raw,
         _events: events,

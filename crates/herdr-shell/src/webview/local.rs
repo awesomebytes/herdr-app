@@ -123,7 +123,10 @@ fn serve(mut stream: TcpStream, dir: &Dir, host: &str, token: &str) -> Result<()
         }
     }
     let result = (|| -> Result<_> {
-        ensure!(hosts == [host] && matches!(verb, "GET" | "HEAD"), "Invalid request");
+        ensure!(
+            hosts == [host] && matches!(verb, "GET" | "HEAD"),
+            "Invalid request"
+        );
         let path = relative(
             target
                 .strip_prefix(token)

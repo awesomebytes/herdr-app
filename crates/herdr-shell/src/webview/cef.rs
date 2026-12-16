@@ -24,7 +24,7 @@ struct Process {
     routes: Routes,
 }
 thread_local! {
-    static PROCESSES: RefCell<HashMap<PathBuf,Weak<Process>>>=RefCell::default();
+    static PROCESSES: RefCell<HashMap<PathBuf, Weak<Process>>> = RefCell::default();
 }
 pub(super) struct Cef {
     id: i32,
@@ -116,6 +116,13 @@ fn run(
         helper.is_file(),
         "Missing herdr-webview helper. Install it beside herdr-app."
     );
+    // Profiles contain authentication data. Keep the tree private even
+    // with a permissive umask.
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(data)?;
     let engine = install::install(&data.join("engines"), |message| {
         for events in routes.lock().unwrap().values() {
             let _ = events.try_send(Event::Info("status".into(), message.to_owned()));
@@ -252,8 +259,41 @@ fn launch(helper: &Path, engine: &Path, run: &Path) -> Result<Command> {
 }
 
 #[cfg(target_os = "macos")]
-fn launch(helper: &Path, _: &Path, _: &Path) -> Result<Command> {
-    Ok(Command::new(helper))
+fn launch(helper: &Path, engine: &Path, run: &Path) -> Result<Command> {
+    use std::os::unix::fs::symlink;
+    // CEF's macOS loader locates both the framework and sandbox dylib
+    // relative to the browser and nested helper bundle executables.
+    let bundle = |dir: &Path, name: &str, id: &str| -> Result<PathBuf> {
+        let contents = dir.join(format!("{name}.app/Contents"));
+        fs::create_dir_all(contents.join("MacOS"))?;
+        let exe = contents.join("MacOS").join(name);
+        fs::copy(helper, &exe)?;
+        fs::write(
+            contents.join("Info.plist"),
+            format!(
+                r#"<?xml version="1.0"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>dev.herdr.webview.{id}</string>
+<key>CFBundleExecutable</key><string>{name}</string>
+<key>CFBundleName</key><string>{name}</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSUIElement</key><true/>
+</dict></plist>"#
+            ),
+        )?;
+        Ok(exe)
+    };
+    let exe = bundle(run, "HerdrWeb", "browser")?;
+    let frameworks = run.join("HerdrWeb.app/Contents/Frameworks");
+    let child = bundle(&frameworks, "HerdrWeb Helper", "helper")?;
+    let framework = "Chromium Embedded Framework.framework";
+    symlink(
+        engine.join("Release").join(framework).canonicalize()?,
+        frameworks.join(framework),
+    )?;
+    let mut cmd = Command::new(exe);
+    cmd.env("HERDR_CEF_CHILD", child.canonicalize()?);
+    Ok(cmd)
 }
 
 #[cfg(test)]

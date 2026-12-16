@@ -1,7 +1,7 @@
 #include <gtk/gtk.h>
 #include "platform.h"
 
-void prepare_platform() {}
+void prepare_platform(int argc, char** argv) {}
 void configure_platform(CefSettings& settings) {
   std::string resources = std::string(getenv("HERDR_CEF_ROOT")) + "/Resources";
   CefString(&settings.resources_dir_path) = resources;

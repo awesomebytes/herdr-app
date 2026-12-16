@@ -382,7 +382,7 @@ class App final : public CefApp, public CefBrowserProcessHandler {
 };
 }  // namespace
 int main(int argc, char** argv) {
-  prepare_platform();
+  prepare_platform(argc, argv);
   CefMainArgs args(argc, argv);
   int code = CefExecuteProcess(args, nullptr, nullptr);
   if (code >= 0)
