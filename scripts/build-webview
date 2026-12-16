@@ -11,8 +11,12 @@ import sys
 root = Path(__file__).resolve().parents[1]
 source = root / "crates/herdr-shell/webview-helper"
 build = root / "target/webview-helper"
-target = sys.platform + ("arm64" if platform.machine() in ("arm64", "aarch64") else "64")
-target = {"darwin64": "macosx64", "darwinarm64": "macosarm64"}.get(target, target)
+arm = platform.machine().lower() in ("arm64", "aarch64")
+target = {
+    "darwin": "macosarm64" if arm else "macosx64",
+    "linux": "linuxarm64" if arm else "linux64",
+    "win32": "windows64",
+}[sys.platform]
 pin = json.loads((source / "versions.json").read_text())[target]
 sdk = Path.home() / ".cache/herdr/cef" / pin["sha256"]
 sdk.mkdir(parents=True, exist_ok=True)
@@ -26,9 +30,10 @@ with archive.open("rb") as stream:
         checksum.update(chunk)
 if checksum.hexdigest() != pin["sha256"]:
     sys.exit(f"CEF checksum mismatch in {archive}")
-subprocess.run(["tar", "-xf", archive, "-C", sdk, "--strip-components=1"], check=True)
-env = dict(os.environ, CC="clang", CXX="clang++")
-subprocess.run(["cmake", "-S", source, "-B", build, f"-DCEF_ROOT={sdk}",
+tar = Path(os.environ["SystemRoot"]) / "System32/tar.exe" if os.name == "nt" else "tar"
+subprocess.run([tar, "-xf", archive, "-C", sdk, "--strip-components=1"], check=True)
+env = None if os.name == "nt" else dict(os.environ, CC="clang", CXX="clang++")
+subprocess.run(["cmake", "-S", source, "-B", build, f"-DCEF_ROOT={sdk.as_posix()}",
                 "-DCMAKE_BUILD_TYPE=Release"], env=env, check=True)
-subprocess.run(["cmake", "--build", build, "-j", os.getenv("CARGO_BUILD_JOBS", "4")], check=True)
-print(build / "herdr-webview")
+subprocess.run(["cmake", "--build", build, "--config", "Release", "-j", os.getenv("CARGO_BUILD_JOBS", "4")], check=True)
+print(build / ("Release/herdr-webview.dll" if os.name == "nt" else "herdr-webview"))

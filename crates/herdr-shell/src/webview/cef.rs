@@ -37,6 +37,13 @@ impl Cef {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let persistent = !profile.is_empty();
         let path = data.join("profiles").join(if persistent {
+            // Avoid case folding and DOS device names on Windows.
+            #[cfg(windows)]
+            {
+                use sha2::{Digest, Sha256};
+                format!("{:x}", Sha256::digest(profile.as_bytes()))
+            }
+            #[cfg(unix)]
             profile.to_owned()
         } else {
             uuid::Uuid::new_v4().to_string()
@@ -111,18 +118,24 @@ fn run(
     routes: &Routes,
     rx: Receiver<Vec<u8>>,
 ) -> Result<()> {
-    let helper = std::env::current_exe()?.with_file_name("herdr-webview");
+    let helper = std::env::current_exe()?.with_file_name(if cfg!(windows) {
+        "herdr-webview.dll"
+    } else {
+        "herdr-webview"
+    });
     ensure!(
         helper.is_file(),
         "Missing herdr-webview helper. Install it beside herdr-app."
     );
     // Profiles contain authentication data. Keep the tree private even
     // with a permissive umask.
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(data)?;
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(data)?;
     let engine = install::install(&data.join("engines"), |message| {
         for events in routes.lock().unwrap().values() {
             let _ = events.try_send(Event::Info("status".into(), message.to_owned()));
@@ -137,11 +150,11 @@ fn run(
         fs::create_dir_all(path)?;
         command
             .env("HERDR_CEF_PERSIST", "1")
-            .env("HERDR_CEF_PROFILE", path.canonicalize()?);
+            .env("HERDR_CEF_PROFILE", std::path::absolute(path)?);
     } else {
         command.env_remove("HERDR_CEF_PERSIST").env(
             "HERDR_CEF_PROFILE",
-            scratch.path().canonicalize()?.join("private"),
+            std::path::absolute(scratch.path())?.join("private"),
         );
     }
     let mut child = command
@@ -217,6 +230,35 @@ fn read_event(reader: &mut impl BufRead) -> Result<Option<(i32, Event)>> {
         Event::Info(kind.to_owned(), String::from_utf8(bytes)?)
     };
     Ok(Some((id, event)))
+}
+
+#[cfg(windows)]
+fn launch(helper: &Path, engine: &Path, run: &Path) -> Result<Command> {
+    use std::os::windows::process::CommandExt;
+
+    // CEF's console bootstrap loads a DLL with the same stem.
+    // Stage its verified dependencies alongside it without symlink privileges.
+    fn link_files(source: &Path, dest: &Path) -> Result<()> {
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            let path = dest.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                fs::create_dir(&path)?;
+                link_files(&entry.path(), &path)?;
+            } else {
+                fs::hard_link(entry.path(), path)?;
+            }
+        }
+        Ok(())
+    }
+    link_files(&engine.join("Release"), run)?;
+    link_files(&engine.join("Resources"), run)?;
+    fs::copy(helper, run.join("herdr-webview.dll"))?;
+    let exe = run.join("herdr-webview.exe");
+    fs::hard_link(run.join("bootstrapc.exe"), &exe)?;
+    let mut command = Command::new(exe);
+    command.current_dir(run).creation_flags(0x08000000); // CREATE_NO_WINDOW
+    Ok(command)
 }
 
 #[cfg(target_os = "linux")]

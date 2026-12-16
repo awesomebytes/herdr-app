@@ -194,10 +194,11 @@ class View final : public CefClient,
                         const CefString& suggested,
                         CefRefPtr<CefBeforeDownloadCallback> cb) override {
     namespace fs = std::filesystem;
-    auto name = fs::path(suggested.ToString()).filename();
-    if (name.empty() || name.string().starts_with("."))
+    fs::path::string_type native = suggested;
+    auto name = fs::path(native).filename();
+    if (name.empty() || name.native().front() == '.')
       name = "download";
-    auto dir = fs::path(getenv("HOME")) / "Downloads";
+    auto dir = downloads();
     std::error_code error;
     fs::create_directories(dir, error);
     if (error) {
@@ -205,10 +206,12 @@ class View final : public CefClient,
       return true;
     }
     auto file = dir / name;
-    for (int i = 1; fs::exists(file, error) && i < 10000; i++)
-      file = dir / (std::to_string(i) + "-" + name.string());
+    for (int i = 1; fs::exists(file, error) && i < 10000; i++) {
+      file = dir / (std::to_string(i) + "-");
+      file += name;
+    }
     if (!error && !fs::exists(file, error))
-      cb->Continue(file.string(), false);
+      cb->Continue(CefString(file.native()), false);
     return true;
   }
 
@@ -381,21 +384,28 @@ class App final : public CefApp, public CefBrowserProcessHandler {
   IMPLEMENT_REFCOUNTING(App);
 };
 }  // namespace
+#ifndef _WIN32
 int main(int argc, char** argv) {
   prepare_platform(argc, argv);
-  CefMainArgs args(argc, argv);
-  int code = CefExecuteProcess(args, nullptr, nullptr);
+  return run_browser(CefMainArgs(argc, argv), nullptr);
+}
+#endif
+
+int run_browser(const CefMainArgs& args, void* sandbox) {
+  int code = CefExecuteProcess(args, nullptr, sandbox);
   if (code >= 0)
     return code;
   CefSettings settings;
   configure_platform(settings);
   settings.windowless_rendering_enabled = true;
+#ifndef _WIN32
   CefString(&settings.root_cache_path) = getenv("HERDR_CEF_PROFILE");
+#endif
   if (getenv("HERDR_CEF_PERSIST")) {
-    CefString(&settings.cache_path) = getenv("HERDR_CEF_PROFILE");
+    CefString(&settings.cache_path) = CefString(&settings.root_cache_path);
     settings.persist_session_cookies = true;
   }
-  if (!CefInitialize(args, settings, new App(), nullptr))
+  if (!CefInitialize(args, settings, new App(), sandbox))
     return 1;
   CefRunMessageLoop();
   CefShutdown();

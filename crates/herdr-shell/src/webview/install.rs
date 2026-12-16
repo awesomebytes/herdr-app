@@ -21,6 +21,7 @@ pub(super) fn install(data: &Path, mut status: impl FnMut(&str)) -> Result<PathB
     static INSTALL: Mutex<()> = Mutex::new(());
     let _lock = INSTALL.lock().unwrap_or_else(|e| e.into_inner());
     let key = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => "windows64",
         ("linux", "x86_64") => "linux64",
         ("linux", "aarch64") => "linuxarm64",
         ("macos", "aarch64") => "macosarm64",
@@ -74,7 +75,17 @@ pub(super) fn install(data: &Path, mut status: impl FnMut(&str)) -> Result<PathB
     status("Installing Chromium…");
     let stage = temp.path().join("engine");
     fs::create_dir(&stage)?;
-    let result = Command::new("/usr/bin/tar")
+    #[cfg(windows)]
+    let mut tar = {
+        use std::os::windows::process::CommandExt;
+        let system = std::env::var_os("SystemRoot").context("Missing SystemRoot")?;
+        let mut tar = Command::new(PathBuf::from(system).join("System32/tar.exe"));
+        tar.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        tar
+    };
+    #[cfg(unix)]
+    let mut tar = Command::new("/usr/bin/tar");
+    let result = tar
         .arg("-xf")
         .arg(archive)
         .arg("-C")

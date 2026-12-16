@@ -12,10 +12,10 @@ use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod cef;
 mod input;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod install;
 mod local;
 #[cfg(target_os = "macos")]
@@ -447,14 +447,14 @@ fn open(
     if std::env::var("HERDR_WEBVIEW_ENGINE").as_deref() != Ok("cef") {
         return mac::start(options, url, events, _window, _cx);
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     return Ok(Box::new(cef::Cef::start(
         options.data.clone(),
         &options.profile,
         url,
         events,
     )));
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = (options, url, events);
         anyhow::bail!("Web views require Linux or macOS")

@@ -14,5 +14,9 @@
   "macosx64": {
     "archive": "cef_binary_156.0.35+gee5e2fa+chromium-156.0.8078.149_macosx64_minimal.tar.xz",
     "sha256": "a07feffbbd3ad136cdb3e088868ee222d852898b7d1c6c8165f4bb432fd0cc35"
+  },
+  "windows64": {
+    "archive": "cef_binary_156.0.35+gee5e2fa+chromium-156.0.8078.149_windows64_minimal.tar.xz",
+    "sha256": "4220c0606d745d0b1e2f0e268dedb98843137e22466efde4e190094d9ea89699"
   }
 }

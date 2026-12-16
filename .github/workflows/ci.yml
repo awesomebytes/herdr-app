@@ -103,6 +103,11 @@ jobs:
       - name: Windows build dependencies
         if: runner.os == 'Windows'
         run: echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
+      - name: Build the sandboxed Windows CEF helper
+        if: runner.os == 'Windows'
+        run: |
+          python scripts/build-webview
+          test -s target/webview-helper/Release/herdr-webview.dll
       - name: Keep unchanged sources fresh
         run: scripts/ci-sources restore
       # Compile the screenshot harness everywhere, even without a desktop.

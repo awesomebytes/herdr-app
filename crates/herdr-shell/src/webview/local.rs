@@ -83,6 +83,8 @@ fn relative(raw: &str) -> Result<String> {
             !matches!(&*part, "." | "..") && !part.contains(['/', '\\', '\0']),
             "Invalid path"
         );
+        #[cfg(windows)]
+        ensure!(!part.contains(':'), "Invalid Windows path");
         if !part.is_empty() {
             if !path.is_empty() {
                 path.push('/');
