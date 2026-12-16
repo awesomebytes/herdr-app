@@ -500,3 +500,24 @@ impl Render for Page {
         self.interactive(panel, cx).into_any_element()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::address;
+    #[test]
+    fn restrict_navigation_to_web_origins() {
+        for url in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "chrome://settings",
+            "https://user:pwd@example.org/",
+            "../index.html",
+        ] {
+            assert!(address(url).is_err());
+        }
+        assert_eq!(
+            address("http://localhost:3000").unwrap(),
+            "http://localhost:3000/"
+        );
+    }
+}

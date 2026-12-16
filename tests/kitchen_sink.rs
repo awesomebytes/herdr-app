@@ -491,7 +491,7 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
         }
     }
 
-    let runtime = ShellRuntime::new_isolated().expect("isolated shell runtime");
+    let runtime = ShellRuntime::new_isolated_with_components(herdr_shell::webview::registry(scratch.0.join("webview"))).expect("isolated shell runtime");
     let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds(
             point(px(0.), px(0.)),

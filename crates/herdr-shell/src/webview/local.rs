@@ -109,7 +109,7 @@ fn serve(mut stream: TcpStream, dir: &Dir, host: &str, token: &str) -> Result<()
     let mut request = line.split_whitespace();
     let verb = request.next().unwrap_or("");
     let target = request.next().unwrap_or("").split('?').next().unwrap_or("");
-    let mut valid = false;
+    let mut hosts = Vec::new();
     loop {
         let mut header = String::new();
         ensure!(input.read_line(&mut header)? > 0, "Incomplete request");
@@ -119,12 +119,11 @@ fn serve(mut stream: TcpStream, dir: &Dir, host: &str, token: &str) -> Result<()
         if let Some((name, value)) = header.split_once(':')
             && name.eq_ignore_ascii_case("host")
         {
-            ensure!(!valid && value.trim() == host, "Invalid host");
-            valid = true;
+            hosts.push(value.trim().to_owned());
         }
     }
     let result = (|| -> Result<_> {
-        ensure!(valid && matches!(verb, "GET" | "HEAD"), "Invalid request");
+        ensure!(hosts == [host] && matches!(verb, "GET" | "HEAD"), "Invalid request");
         let path = relative(
             target
                 .strip_prefix(token)
@@ -154,4 +153,65 @@ fn serve(mut stream: TcpStream, dir: &Dir, host: &str, token: &str) -> Result<()
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_ambiguous_and_parent_paths() {
+        for path in [
+            "../private",
+            "%2e./private",
+            "sub/%2Fetc",
+            "a%5cb",
+            "a%00",
+            "%zz",
+            "%ff",
+        ] {
+            assert!(relative(path).is_err(), "{path}");
+        }
+        assert_eq!(relative("css/a%20b.css").unwrap(), "css/a b.css");
+        assert_eq!(relative("foo/").unwrap(), "foo/index.html");
+    }
+
+    #[test]
+    fn root_has_a_private_origin_and_relative_assets() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("site");
+        std::fs::create_dir(&root)?;
+        std::fs::write(root.join("index.html"), "report")?;
+        std::fs::write(root.join("module.js"), "export default 42")?;
+        std::fs::write(temp.path().join("private"), "outside")?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("../private", root.join("leak"))?;
+        let site = Local::start(&root)?;
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()?;
+        assert!(site.resolve("../private").is_err());
+        assert!(site.resolve("https://example.org").is_err());
+        assert_eq!(client.get(site.resolve("")?).send()?.text()?, "report");
+        let module = client.get(site.resolve("module.js?v=1")?).send()?;
+        assert!(
+            module.headers()["content-type"]
+                .to_str()?
+                .contains("javascript")
+        );
+        assert_eq!(module.text()?, "export default 42");
+        for path in ["leak", "missing", "/index.html"] {
+            assert_eq!(client.get(site.base.join(path)?).send()?.status(), 404);
+        }
+        assert_eq!(
+            client
+                .get(site.resolve("")?)
+                .header("Host", "example.org")
+                .send()?
+                .status(),
+            404
+        );
+        Ok(())
+    }
 }

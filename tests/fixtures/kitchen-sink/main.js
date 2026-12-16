@@ -1,4 +1,5 @@
 // @ts-check
+import { WebViewState, webview } from "gpui-component";
 import {
   View,
   div,
@@ -192,6 +193,18 @@ export default class KitchenSink extends View {
    * @param {import("gpui-kit").AsyncContext} cx
    */
   init(_props, cx) {
+    // Commands queue until paint. Construct but never mount a browser in a headless test.
+    const browser = WebViewState("https://example.invalid/");
+    browser.navigate("https://example.invalid/next");
+    browser.back();
+    browser.forward();
+    browser.reload();
+    browser.stop();
+    browser.find("test", false);
+    browser.zoom(1.25);
+    browser.closePopup();
+    new webview(browser);
+
     /** @type {string[]} */
     this.events = [];
     this.closed = false;

@@ -255,3 +255,40 @@ fn launch(helper: &Path, engine: &Path, run: &Path) -> Result<Command> {
 fn launch(helper: &Path, _: &Path, _: &Path) -> Result<Command> {
     Ok(Command::new(helper))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn frame_boundaries_do_not_depend_on_payload_bytes() -> Result<()> {
+        let mut bytes = &b"2 popup 4 1 1 9 10\n\x00\xff\n 2 title 3\na\nb"[..];
+        assert!(matches!(
+            read_event(&mut bytes)?,
+            Some((
+                2,
+                Event::Paint {
+                    popup: Some((9, 10)),
+                    ..
+                }
+            ))
+        ));
+        assert!(
+            matches!(read_event(&mut bytes)?,Some((2,Event::Info(k,v))) if k=="title" && v=="a\nb")
+        );
+        assert!(read_event(&mut bytes)?.is_none());
+        Ok(())
+    }
+    #[test]
+    fn malformed_or_truncated_payloads_are_errors() {
+        for packet in [
+            "1 frame 4 0 1 0 0\n",
+            "1 frame 4 1 1 0 0\na",
+            "1 title 9999999999\n",
+            "1 frame 8 1 1 0 0\n",
+            "1 url 3\nxy",
+            "1 url 0",
+        ] {
+            assert!(read_event(&mut packet.as_bytes()).is_err(), "{packet}");
+        }
+    }
+}

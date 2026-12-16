@@ -22143,23 +22143,23 @@ declare module "gpui-component" {
     /**
      * Not available on this component: `WebView` does not declare `disabled`, and the runtime refuses it.
      */
-    disabled(unavailable: never): never;
+    disabled: never;
     /**
      * Not available on this component: `WebView` does not declare `selected`, and the runtime refuses it.
      */
-    selected(unavailable: never): never;
+    selected: never;
     /**
      * Not available on this component: `WebView` does not declare `on_click`, and the runtime refuses it.
      */
-    on_click(unavailable: never): never;
+    on_click: never;
     /**
      * Not available on this component: `WebView` does not declare `role`, and the runtime refuses it.
      */
-    role(unavailable: never): never;
+    role: never;
     /**
      * Not available on this component: `WebView` does not declare `transition`, and the runtime refuses it.
      */
-    transition(unavailable: never): never;
+    transition: never;
   }
   /**
    * A live browser. Create once per controller per window. Receives navigation, title, history, loading, error and popup changes.
