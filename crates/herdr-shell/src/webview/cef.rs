@@ -26,13 +26,50 @@ struct Process {
 thread_local! {
     static PROCESSES: RefCell<HashMap<PathBuf, Weak<Process>>> = RefCell::default();
 }
+
+// GPUI can exit before a detached reader has reaped Chromium and dropped
+// its temporary runtime. Give all readers the same bounded GPUI quit window.
+// The final sender drops when the last reader returns, even after a tab closed.
+struct Workers(Sender<()>);
+impl gpui::Global for Workers {}
+
+fn track_worker(cx: &mut gpui::App) -> Sender<()> {
+    if !cx.has_global::<Workers>() {
+        let (tx, rx) = async_channel::bounded(1);
+        cx.set_global(Workers(tx));
+        cx.on_app_quit(move |cx| {
+            cx.remove_global::<Workers>();
+            PROCESSES.with_borrow(|processes| {
+                for process in processes.values().filter_map(Weak::upgrade) {
+                    process.tx.close();
+                    for sink in process.routes.lock().unwrap().values() {
+                        sink.close();
+                    }
+                }
+            });
+            let rx = rx.clone();
+            async move {
+                let _ = rx.recv().await;
+            }
+        })
+        .detach();
+    }
+    cx.global::<Workers>().0.clone()
+}
+
 pub(super) struct Cef {
     id: i32,
     process: Arc<Process>,
 }
 
 impl Cef {
-    pub fn start(data: PathBuf, profile: &str, url: &str, events: Sender<Event>) -> Self {
+    pub fn start(
+        data: PathBuf,
+        profile: &str,
+        url: &str,
+        events: Sender<Event>,
+        cx: &mut gpui::App,
+    ) -> Self {
         static NEXT: AtomicI32 = AtomicI32::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let persistent = !profile.is_empty();
@@ -65,7 +102,9 @@ impl Cef {
             });
             processes.insert(path.clone(), Arc::downgrade(&process));
             let weak = Arc::downgrade(&process);
+            let worker = track_worker(cx);
             thread::spawn(move || {
+                let _worker = worker;
                 let result = run(&data, &path, persistent, &routes, rx);
                 if let Some(p) = weak.upgrade() {
                     p.tx.close();
@@ -157,11 +196,24 @@ fn run(
             std::path::absolute(scratch.path())?.join("private"),
         );
     }
-    let mut child = command
+    command
         .env("HERDR_CEF_ROOT", &engine)
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
+        .stdout(Stdio::piped());
+    // A concurrent fork can briefly hold the copied helper open for
+    // writing until exec closes its inherited descriptors.
+    let mut delays = [5, 10, 20, 40, 80].into_iter();
+    let mut child = loop {
+        match command.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                let Some(ms) = delays.next() else {
+                    return Err(e.into());
+                };
+                thread::sleep(std::time::Duration::from_millis(ms));
+            }
+            result => break result.context("Starting Chromium helper")?,
+        }
+    };
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
     thread::spawn(move || {

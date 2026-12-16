@@ -453,6 +453,7 @@ fn open(
         &options.profile,
         url,
         events,
+        _cx,
     )));
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
