@@ -1895,6 +1895,16 @@ pub trait PlatformAtlas {
         key: AtlasKey,
         build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
     ) -> Result<Option<AtlasTile>>;
+    /// HERDR: overwrite a packed BGRA region of a live image tile. Headless
+    /// atlases have no pixels to update.
+    fn update_image(
+        &self,
+        _id: AtlasTextureId,
+        _bounds: Bounds<DevicePixels>,
+        _bytes: &[u8],
+    ) -> Result<()> {
+        Ok(())
+    }
     fn remove(&self, key: &AtlasKey);
     /// HERDR: Remove every cached size of SVG assets at or beneath this path.
     fn remove_svg(&self, path: &str);

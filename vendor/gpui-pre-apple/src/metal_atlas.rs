@@ -55,6 +55,19 @@ impl PlatformAtlas for MetalAtlas {
         self.0.lock().get_or_insert_with(key, build)
     }
 
+    // HERDR: update only the damaged pixels of a dynamic image.
+    fn update_image(
+        &self,
+        id: AtlasTextureId,
+        bounds: Bounds<DevicePixels>,
+        bytes: &[u8],
+    ) -> anyhow::Result<()> {
+        let lock = self.0.lock();
+        let texture = lock.backend.texture(id).context("missing image texture")?;
+        let upload = AtlasUpload::new(AtlasTextureKind::Polychrome, bounds.size, bytes)?;
+        texture.upload(bounds.origin, &upload)
+    }
+
     fn remove(&self, key: &AtlasKey) {
         self.0.lock().remove(key);
     }
