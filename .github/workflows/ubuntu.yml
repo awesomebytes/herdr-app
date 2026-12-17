@@ -1,0 +1,57 @@
+name: Ubuntu installer check
+on:
+  push:
+    branches: [ci/ubuntu-ebd4a53]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            runner: ubuntu-24.04
+            digest: 683e568755ae3d58a1c52444c571601b1e5b01393193fc01b8c36d5d7ffa8d6c
+          - target: linux-aarch64
+            runner: ubuntu-24.04-arm
+            digest: a5d3ec54e0408c47b5c54d2afafabdbcf2cdeb388c2e93598e4e10404c294e2a
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ebd4a53db31031c81f6710e6a06bc5d5f642cf05
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          run-id: 50137386877
+          github-token: ${{ github.token }}
+          name: package-${{ matrix.target }}
+          path: dist
+      - name: Install on a new Ubuntu user profile and check the browser
+        env:
+          TARGET: ${{ matrix.target }}
+          DIGEST: ${{ matrix.digest }}
+        run: |
+          set -euo pipefail
+          export HOME=$PWD/.scratch/home TMPDIR=$PWD/.scratch/temp XDG_RUNTIME_DIR=$PWD/.scratch/run
+          mkdir -m 700 -p "$HOME" "$TMPDIR" "$XDG_RUNTIME_DIR" dist/app
+          unset XDG_CONFIG_HOME XDG_DATA_HOME HERDR_APP_HOME DISPLAY WAYLAND_DISPLAY
+          export HERDR_TELEMETRY=0 DO_NOT_TRACK=1 HERDR_APP_NO_UPDATE=1
+          export HERDR_RELEASES_URL=http://127.0.0.1:13607
+          jq -n --arg target "$TARGET" --arg sha "$DIGEST" --arg url "$HERDR_RELEASES_URL/herdr-app-$TARGET.tar.gz" \
+            '{version:"0.1.21-webview.202612171923",targets:{($target):{url:$url,sha256:$sha}}}' >dist/app/latest.json
+          python3 -m http.server 13607 --bind 127.0.0.1 --directory dist &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          curl --retry 4 --retry-connrefused --fail "$HERDR_RELEASES_URL/app/latest.json"
+          sh scripts/install-webview.sh
+          export PATH="$HOME/.local/bin:$PATH"
+          ldd "$HOME/.local/share/herdr-app/herdr-app"
+          herdr-app --version | grep -F 'herdr-app 0.1.21-webview.202612171923'
+          hc --version
+          test -x "$HOME/.local/share/herdr-app/herdr-webview"
+          test -f "$HOME/.local/share/applications/herdr-app.desktop"
+          herdr-app check "$HOME/.config/herdr-app/mods/browser"
