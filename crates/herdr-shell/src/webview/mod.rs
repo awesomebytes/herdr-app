@@ -224,6 +224,16 @@ struct Page {
 }
 impl Page {
     fn new(options: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // The Wayland display must outlive wgpu, including textures still
+        // held by hidden pages. Entity teardown can follow platform shutdown.
+        #[cfg(target_os = "linux")]
+        cx.on_app_quit(|page, _| {
+            page.backend = None;
+            page.image = None;
+            page.popup = None;
+            std::future::ready(())
+        })
+        .detach();
         let focus = cx.focus_handle();
         cx.on_focus(&focus, window, |s, _, _| s.send(json!(["focus", true])))
             .detach();
