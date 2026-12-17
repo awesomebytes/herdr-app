@@ -1,0 +1,69 @@
+name: Verify Windows package
+on:
+  push:
+    branches: [ci/windows-ebd4a53]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ebd4a53db31031c81f6710e6a06bc5d5f642cf05
+          submodules: true
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.95.0
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.16.0
+      - if: runner.os == 'Linux'
+        run: |
+          scripts/ci-apt pkg-config clang libclang-dev libgtk-3-dev libepoxy-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev libfontconfig-dev libfreetype-dev
+      - if: runner.os == 'Windows'
+        run: echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> "$GITHUB_ENV"
+      - name: Configure the Apple Silicon target on Intel runners
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        run: |
+          rustup target add aarch64-apple-darwin
+          echo "HERDR_MAC_ARM64=1" >> "$GITHUB_ENV"
+      - name: Check Windows encoding and channel logic
+        run: python -m unittest discover -s scripts -p test_fork.py
+      - name: Build the helper and stamp the version
+        env:
+          STAMP: 0.1.21-webview.202612171923
+        run: |
+          if [[ $RUNNER_OS == Windows ]]; then py=python; else py=python3; fi
+          "$py" scripts/build-webview
+          "$py" scripts/fork_channel.py stamp "$STAMP"
+      - name: Package the app
+        env:
+          HERDR_RELEASES_DEFAULT: https://awesomebytes.github.io/herdr-app
+          HERDR_WEBVIEW_PACKAGE: "1"
+          APPLE_CERTIFICATE_P12: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_P12 || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+        run: |
+          if [[ $RUNNER_OS == macOS ]]; then
+            scripts/package aarch64-apple-darwin
+            tar -xzf dist/herdr-app-macos-aarch64.tar.gz -C "$RUNNER_TEMP"
+            app="$RUNNER_TEMP/Herdr.app"
+            lipo "$app/Contents/MacOS/Herdr" -verify_arch arm64
+            lipo "$app/Contents/MacOS/herdr-webview" -verify_arch arm64
+            codesign --verify --deep --strict "$app"
+          else
+            scripts/package
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: package-windows-x86_64
+          path: dist/herdr-app-windows-x86_64.tar.gz
+          if-no-files-found: error
+          overwrite: true
