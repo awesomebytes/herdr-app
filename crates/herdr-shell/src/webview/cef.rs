@@ -1,5 +1,5 @@
 //! Portable offscreen transport. The reader drains Chromium independently
-//! of GPUI. Only a bounded number of full-size frames may be queued.
+//! of GPUI. A view has at most one outstanding paint notification.
 use super::{Backend, Event, install};
 use anyhow::{Context, Result, ensure};
 use async_channel::{Receiver, Sender};
@@ -18,7 +18,48 @@ use std::{
     thread,
 };
 
-type Routes = Arc<Mutex<HashMap<i32, Sender<Event>>>>;
+type Routes = Arc<Mutex<HashMap<i32, Route>>>;
+
+#[derive(Clone)]
+struct Route {
+    events: Sender<Event>,
+    frame: super::SharedFrame,
+}
+
+enum Packet {
+    Patch {
+        size: gpui::Size<gpui::DevicePixels>,
+        region: gpui::Bounds<gpui::DevicePixels>,
+        pixels: Vec<u8>,
+    },
+    Event(Event),
+}
+
+impl Route {
+    fn deliver(&self, packet: Packet) -> Result<()> {
+        let event = match packet {
+            Packet::Event(event) => event,
+            Packet::Patch {
+                size,
+                region,
+                pixels,
+            } => {
+                // Never skip a delta. Merge into the latest backing store
+                // while GPUI is busy, then present once. No I/O under lock.
+                let mut frame = self.frame.lock().unwrap();
+                frame.image.update(size, region, pixels)?;
+                if frame.queued {
+                    return Ok(());
+                }
+                frame.queued = true;
+                Event::Paint(self.frame.clone())
+            }
+        };
+        let _ = self.events.send_blocking(event);
+        Ok(())
+    }
+}
+
 struct Process {
     tx: Sender<Vec<u8>>,
     routes: Routes,
@@ -43,7 +84,7 @@ fn track_worker(cx: &mut gpui::App) -> Sender<()> {
                 for process in processes.values().filter_map(Weak::upgrade) {
                     process.tx.close();
                     for sink in process.routes.lock().unwrap().values() {
-                        sink.close();
+                        sink.events.close();
                     }
                 }
             });
@@ -85,17 +126,21 @@ impl Cef {
         } else {
             uuid::Uuid::new_v4().to_string()
         });
+        let route = Route {
+            events,
+            frame: Default::default(),
+        };
         let process = PROCESSES.with_borrow_mut(|processes| {
             processes.retain(|_, p| p.strong_count() > 0);
             if persistent
                 && let Some(process) = processes.get(&path).and_then(Weak::upgrade)
                 && !process.tx.is_closed()
             {
-                process.routes.lock().unwrap().insert(id, events);
+                process.routes.lock().unwrap().insert(id, route);
                 return process;
             }
             let (tx, rx) = async_channel::bounded(1024);
-            let routes = Arc::new(Mutex::new(HashMap::from([(id, events)])));
+            let routes = Arc::new(Mutex::new(HashMap::from([(id, route)])));
             let process = Arc::new(Process {
                 tx,
                 routes: routes.clone(),
@@ -115,7 +160,9 @@ impl Cef {
                 };
                 let sinks = std::mem::take(&mut *routes.lock().unwrap());
                 for (_, sink) in sinks {
-                    let _ = sink.send_blocking(Event::Info("failure".into(), message.clone()));
+                    let _ = sink
+                        .events
+                        .send_blocking(Event::Info("failure".into(), message.clone()));
                 }
             });
             process
@@ -135,7 +182,7 @@ impl Backend for Cef {
         bytes.push(b'\n');
         if self.process.tx.try_send(bytes).is_err() && !transient {
             if let Some(sink) = self.process.routes.lock().unwrap().get(&self.id) {
-                let _ = sink.try_send(Event::Info(
+                let _ = sink.events.try_send(Event::Info(
                     "failure".into(),
                     "Chromium is unavailable".into(),
                 ));
@@ -176,8 +223,10 @@ fn run(
     }
     builder.recursive(true).create(data)?;
     let engine = install::install(&data.join("engines"), |message| {
-        for events in routes.lock().unwrap().values() {
-            let _ = events.try_send(Event::Info("status".into(), message.to_owned()));
+        for route in routes.lock().unwrap().values() {
+            let _ = route
+                .events
+                .try_send(Event::Info("status".into(), message.to_owned()));
         }
     })?;
     if rx.is_closed() {
@@ -227,7 +276,7 @@ fn run(
         while let Some((id, event)) = read_event(&mut output)? {
             let sink = routes.lock().unwrap().get(&id).cloned();
             if let Some(sink) = sink {
-                let _ = sink.send_blocking(event);
+                sink.deliver(event)?;
             }
         }
         Ok(())
@@ -244,7 +293,7 @@ fn run(
     Ok(())
 }
 
-fn read_event(reader: &mut impl BufRead) -> Result<Option<(i32, Event)>> {
+fn read_event(reader: &mut impl BufRead) -> Result<Option<(i32, Packet)>> {
     let mut line = String::new();
     if reader.take(256).read_line(&mut line)? == 0 {
         return Ok(None);
@@ -282,24 +331,24 @@ fn read_event(reader: &mut impl BufRead) -> Result<Option<(i32, Event)>> {
         reader.read_exact(&mut pixels)?;
         if kind == "patch" {
             use gpui::{Bounds, DevicePixels as D, point, size};
-            Event::Patch {
+            Packet::Patch {
                 size: size(D(width), D(height)),
                 region: Bounds::new(point(D(x), D(y)), size(D(w), D(h))),
                 pixels,
             }
         } else {
-            Event::Popup {
+            Packet::Event(Event::Popup {
                 width: width as u32,
                 height: height as u32,
                 pixels,
                 position: (x, y),
-            }
+            })
         }
     } else {
         ensure!(len <= 1024 * 1024, "Oversized event");
         let mut bytes = vec![0; len];
         reader.read_exact(&mut bytes)?;
-        Event::Info(kind.to_owned(), String::from_utf8(bytes)?)
+        Packet::Event(Event::Info(kind.to_owned(), String::from_utf8(bytes)?))
     };
     Ok(Some((id, event)))
 }
@@ -420,18 +469,42 @@ mod tests {
             read_event(&mut bytes)?,
             Some((
                 2,
-                Event::Popup {
+                Packet::Event(Event::Popup {
                     position: (9, 10),
                     ..
-                }
+                })
             ))
         ));
         assert!(
-            matches!(read_event(&mut bytes)?,Some((2,Event::Info(k,v))) if k=="title" && v=="a\nb")
+            matches!(read_event(&mut bytes)?,Some((2,Packet::Event(Event::Info(k,v)))) if k=="title" && v=="a\nb")
         );
         assert!(read_event(&mut bytes)?.is_none());
         Ok(())
     }
+    #[test]
+    fn coalesces_paints_but_preserves_control_events() -> Result<()> {
+        let (events, rx) = async_channel::unbounded();
+        let route = Route {
+            events,
+            frame: Default::default(),
+        };
+        let mut bytes =
+            &b"1 patch 8 2 1 0 0 2 1\nabcdefgh1 title 2\nok1 patch 4 2 1 1 0 1 1\nwxyz"[..];
+        while let Some((_, packet)) = read_event(&mut bytes)? {
+            route.deliver(packet)?;
+        }
+        let Event::Paint(frame) = rx.try_recv()? else {
+            panic!("expected paint");
+        };
+        assert!(matches!(rx.try_recv()?, Event::Info(k,v) if k=="title" && v=="ok"));
+        assert!(rx.is_empty());
+        frame.lock().unwrap().queued = false;
+        let (_, packet) = read_event(&mut &b"1 patch 4 2 1 0 0 1 1\nabcd"[..])?.unwrap();
+        route.deliver(packet)?;
+        assert!(matches!(rx.try_recv()?, Event::Paint(next) if Arc::ptr_eq(&frame,&next)));
+        Ok(())
+    }
+
     #[test]
     fn malformed_or_truncated_payloads_are_errors() {
         for packet in [

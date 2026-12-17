@@ -31,13 +31,16 @@ trait Backend {
         None
     }
 }
+#[derive(Default)]
+struct Frame {
+    image: DynamicImage,
+    queued: bool,
+}
+type SharedFrame = Arc<Mutex<Frame>>;
+
 enum Event {
     Info(String, String),
-    Patch {
-        size: Size<DevicePixels>,
-        region: Bounds<DevicePixels>,
-        pixels: Vec<u8>,
-    },
+    Paint(SharedFrame),
     Popup {
         width: u32,
         height: u32,
@@ -216,7 +219,7 @@ struct Page {
     size: Option<(i32, i32, f32)>,
     status: String,
     failed: bool,
-    image: Option<Arc<Mutex<DynamicImage>>>,
+    image: Option<SharedFrame>,
     popup: Option<(Point<Pixels>, Arc<RenderImage>)>,
     menu: Option<(Point<Pixels>, String)>,
     mouse: Point<Pixels>,
@@ -358,16 +361,9 @@ impl Page {
 
     fn event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            Event::Patch {
-                size,
-                region,
-                pixels,
-            } => {
-                let frame = self.image.get_or_insert_with(Default::default);
-                if let Err(error) = frame.lock().unwrap().update(size, region, pixels) {
-                    tracing::warn!("web view paint: {error}");
-                    return;
-                }
+            Event::Paint(frame) => {
+                frame.lock().unwrap().queued = false;
+                self.image = Some(frame);
                 self.status.clear();
             }
             Event::Popup {
@@ -528,7 +524,7 @@ impl Render for Page {
                     |_, _, _| (),
                     move |bounds, (), window, _| {
                         if let Err(error) =
-                            window.paint_dynamic_image(bounds, &mut frame.lock().unwrap())
+                            window.paint_dynamic_image(bounds, &mut frame.lock().unwrap().image)
                         {
                             tracing::warn!("web view texture: {error}");
                         }
