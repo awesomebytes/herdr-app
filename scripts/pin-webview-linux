@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Regenerate Linux runtime pins from the verified, complete CEF SDKs.
+
+The XZ index locates independently compressed blocks. Skip only whole
+blocks inside libcef.so beyond the end of every ELF program segment.
+Requires xz on the maintainer's machine. The installer has no tool dependency.
+"""
+import hashlib
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tarfile
+
+
+def runtime(archive, expected):
+    data = archive.read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError(f"SDK checksum mismatch: {archive}")
+    index = subprocess.check_output(["xz", "--robot", "-lv", archive], text=True)
+    blocks = [list(map(int, line.split()[4:8]))
+              for line in index.splitlines() if line.startswith("block\t")]
+    with tarfile.open(archive, "r|xz") as package:
+        member = next(m for m in package if m.name.endswith("/Release/libcef.so"))
+        head = package.extractfile(member).read(4096)
+    if head[:6] != b"\x7fELF\x02\x01":
+        raise ValueError("expected little-endian ELF64")
+    table, = struct.unpack_from("<Q", head, 32)
+    stride, count = struct.unpack_from("<HH", head, 54)
+    end = table + stride * count
+    for i in range(count):
+        offset, length = struct.unpack_from("<Q16xQ", head, table + i * stride + 8)
+        end = max(end, offset + length)
+    # Keep the tar header and all member padding on either side of the gap.
+    skip = [(pos, compressed, size) for pos, start, compressed, size in blocks
+            if start >= member.offset_data + end
+            and start + size <= member.offset_data + member.size]
+    prefix = skip[0][0]
+    suffix = skip[-1][0] + skip[-1][1]
+    omitted = sum(size for _, _, size in skip)
+    assert suffix - prefix == sum(n for _, n, _ in skip)
+    assert 0 < end < member.size - omitted
+    digest = hashlib.sha256(data[:prefix])
+    digest.update(data[suffix:])
+    return dict(prefix=prefix, suffix=suffix, total=len(data), omitted=omitted,
+                runtime=end, sha256=digest.hexdigest())
+
+
+if __name__ == "__main__":
+    pins = Path(__file__).resolve().parents[1] / "crates/herdr-shell/webview-helper/versions.json"
+    versions = json.loads(pins.read_text())
+    for key in ("linux64", "linuxarm64"):
+        pin = versions[key]
+        pin["compact"] = runtime(Path(sys.argv[1]) / pin["archive"], pin["sha256"])
+        print(key, pin["compact"])
+    pins.write_text(json.dumps(versions, indent=2) + "\n")
