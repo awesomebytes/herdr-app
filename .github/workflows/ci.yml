@@ -6,7 +6,7 @@ name: ci
 
 on:
   push:
-    branches: [master, webview]
+    branches: [ci/intel-w3-234cfb3]
   # No paths-ignore here: CI is required to merge, so every PR needs it.
   pull_request:
 
@@ -31,52 +31,13 @@ env:
   SAVE_CACHES: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
 
 jobs:
-  dependencies:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
-        with:
-          command: check
-          arguments: --locked
-          rust-version: ${{ env.RUST_TOOLCHAIN }}
-      - name: Prepare locked GPUI test workspace
-        run: bash scripts/test-base --prepare
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
-        with:
-          command: check
-          arguments: --locked --config deny.toml
-          manifest-path: target/gpui-base-test-ws/Cargo.toml
-          rust-version: ${{ env.RUST_TOOLCHAIN }}
-
-  # The SDK and C++ wrapper are independent of the Rust app. Run the
-  # helper build separately so a slow SDK download cannot stall app tests.
-  windows-cef:
-    runs-on: windows-2022
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Build the sandboxed Windows CEF helper
-        run: |
-          python scripts/build-webview
-          if (!(Test-Path target/webview-helper/Release/herdr-webview.dll)) {
-            throw "Missing Windows CEF client"
-          }
-
   platform-tests:
     strategy:
       fail-fast: false
       matrix:
         include:
           # Match release's glibc floor and native platform runners.
-          - { platform: linux-x86_64, runner: ubuntu-22.04 }
-          - { platform: macos-aarch64, runner: macos-15 }
-          - { platform: windows-x86_64, runner: windows-2022 }
+          - { platform: macos-x86_64, runner: macos-15-intel }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     defaults:
@@ -86,6 +47,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
+          ref: 234cfb32ae6e9c1029276374842fa4ec18a629db
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
@@ -215,11 +177,3 @@ jobs:
           bun test scripts/docs.test.ts
           bun scripts/docs.ts check
 
-  # Keep the required check name stable while requiring every platform and the dependency check.
-  test:
-    needs: [platform-tests, dependencies, windows-cef]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - run: '[ "${{ needs.platform-tests.result }}" = success ] && [ "${{ needs.dependencies.result }}" = success ] && [ "${{ needs.windows-cef.result }}" = success ]'
