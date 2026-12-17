@@ -2,12 +2,23 @@
 #include "platform.h"
 
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 namespace {
 int channel = -1;
 bool enabled = false;
+bool patch_pending = false;
+
+// The host acknowledges a software slot after it is done reading. Wait
+// only before reusing it or starting a synchronous DMA-BUF transfer.
+bool finish_patch() {
+  if (!patch_pending)
+    return true;
+  patch_pending = false;
+  return plane_copied();
+}
 }  // namespace
 
 void prepare_platform(int argc, char** argv) {
@@ -29,6 +40,8 @@ void disable_shared_images() {
 }
 
 bool send_plane(int fd) {
+  if (!finish_patch())
+    return false;
   char byte = 0;
   iovec data{&byte, 1};
   alignas(cmsghdr) char control[CMSG_SPACE(sizeof(fd))] = {};
@@ -53,6 +66,37 @@ bool plane_copied() {
   } while (result < 0 && errno == EINTR);
   return result == 1 && ack == '1';
 }
+
+// Large software repaints can block the CEF UI thread for an entire
+// refresh on a pipe. Use one reusable, anonymous slot across all views
+// in this process. All writes and acknowledgements run on the UI thread.
+bool share_patch(const char* pixels, size_t stride, size_t row, int height) {
+  constexpr size_t capacity = 128 * 1024 * 1024;
+  if (channel < 0 || row * height > capacity)
+    return false;
+
+  static int fd = memfd_create("herdr-paint", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+  static auto* slot = static_cast<char*>([]() -> void* {
+    if (fd < 0 || ftruncate(fd, capacity) ||
+        fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL))
+      return MAP_FAILED;
+    return mmap(nullptr, capacity, PROT_WRITE, MAP_SHARED, fd, 0);
+  }());
+  if (slot == MAP_FAILED || !finish_patch())
+    return false;
+  if (row == stride)
+    memcpy(slot, pixels, row * height);
+  else
+    for (int y = 0; y < height; ++y)
+      memcpy(slot + row * y, pixels + stride * y, row);
+  static bool sent = false;
+  if (!sent && !send_plane(fd))
+    return false;
+  sent = true;
+  patch_pending = true;
+  return true;
+}
+
 void configure_platform(CefSettings& settings) {
   std::string resources = std::string(getenv("HERDR_CEF_ROOT")) + "/Resources";
   CefString(&settings.resources_dir_path) = resources;

@@ -3621,6 +3621,7 @@ dependencies = [
  "jiff",
  "libc",
  "lzma-rust2",
+ "memmap2",
  "mime_guess",
  "percent-encoding",
  "quickjs-jit",

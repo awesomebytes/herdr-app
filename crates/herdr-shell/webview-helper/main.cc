@@ -109,6 +109,9 @@ class View final : public CefClient,
     CefWindowInfo info;
     info.SetAsWindowless(kNullWindowHandle);
     info.shared_texture_enabled = accelerated_;
+#ifdef OS_LINUX
+    info.external_begin_frame_enabled = true;
+#endif
     CefBrowserSettings settings;
     settings.windowless_frame_rate = refresh_;
     return CefBrowserHost::CreateBrowserSync(info, this, url, settings, nullptr,
@@ -224,10 +227,20 @@ class View final : public CefClient,
 
     auto write = [&](const CefRect& rect) {
       const size_t row = size_t(rect.width) * 4;
+      auto* src = pixels + (size_t(rect.y) * width + rect.x) * 4;
+#ifdef OS_LINUX
+      if (row * rect.height >= 512 * 1024 &&
+          share_patch(src, size_t(width) * 4, row, rect.height)) {
+        std::ostringstream out;
+        out << '[' << width << ',' << height << ',' << rect.x << ',' << rect.y
+            << ',' << rect.width << ',' << rect.height << ']';
+        send(id_, "shm", out.str());
+        return;
+      }
+#endif
       std::cout << id_ << " patch " << row * rect.height << ' ' << width << ' '
                 << height << ' ' << rect.x << ' ' << rect.y << ' ' << rect.width
                 << ' ' << rect.height << '\n';
-      auto* src = pixels + (size_t(rect.y) * width + rect.x) * 4;
       if (rect.width == width) {
         std::cout.write(src, row * rect.height);
       } else {
@@ -267,6 +280,9 @@ class View final : public CefClient,
       return true;
     info.SetAsWindowless(kNullWindowHandle);
     info.shared_texture_enabled = accelerated_;
+#ifdef OS_LINUX
+    info.external_begin_frame_enabled = true;
+#endif
     client = this;
     return false;
   }
@@ -408,6 +424,30 @@ class View final : public CefClient,
     auto host = browser->GetHost();
     auto frame = browser->GetFocusedFrame();
     const auto text = a->GetSize() > 2 ? a->GetString(2) : CefString();
+#ifdef OS_LINUX
+    if (op == "tick") {
+      if (!hidden_) {
+        last_tick_ = Clock::now();
+        // Phase the software capture half a refresh after presentation.
+        // This keeps its large CPU copy clear of the current frame's GPU
+        // upload. A borrowed DMA-BUF can be imported immediately.
+        if (!accelerated_) {
+          const int ms = (500 + refresh_ - 1) / refresh_;
+          CefPostDelayedTask(
+              TID_UI,
+              base::BindOnce(
+                  [](CefRefPtr<View> view, Browser b) {
+                    if (!view->hidden_ && !view->closing_ && view->active(b))
+                      b->GetHost()->SendExternalBeginFrame();
+                  },
+                  CefRefPtr<View>(this), browser),
+              ms);
+        } else
+          host->SendExternalBeginFrame();
+      }
+      return;
+    }
+#endif
     if (op == "navigate" && allowed(text.ToString()))
       browser->GetMainFrame()->LoadURL(text);
     else if (op == "back")
@@ -522,10 +562,14 @@ class View final : public CefClient,
   }
 
   // Paints include animations that continue after input ends. Keep just
-  // one idle deadline per view, with no polling of hidden or idle pages.
+  // one idle deadline per view. Hidden pages need no frame requests.
   void activity() {
     if (hidden_ || closing_)
       return;
+#ifdef OS_LINUX
+    if (!timer_)
+      idle_frame();
+#endif
     rate(refresh_);
     idle_at_ = Clock::now() + kIdleDelay;
     if (!idle_pending_ && !focus_ && !hover_)
@@ -547,6 +591,21 @@ class View final : public CefClient,
         delay.count());
   }
 
+#ifdef OS_LINUX
+  Clock::time_point last_tick_;
+  bool timer_ = false;
+  // A static GPUI window parks its frame source. Give Chromium a chance
+  // to start producing frames again when the page changes on its own.
+  void idle_frame() {
+    timer_ = false;
+    if (hidden_ || closing_ || pages_.empty())
+      return;
+    if (Clock::now() - last_tick_ >= std::chrono::milliseconds(80))
+      pages_.back()->GetHost()->SendExternalBeginFrame();
+    timer_ = CefPostDelayedTask(
+        TID_UI, base::BindOnce(&View::idle_frame, CefRefPtr<View>(this)), 100);
+  }
+#endif
   void show() {
     painted_ = CefRect();
     auto b = pages_.back();

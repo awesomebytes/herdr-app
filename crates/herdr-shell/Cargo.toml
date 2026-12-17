@@ -133,4 +133,5 @@ useless_conversion = "allow"
 cc = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+memmap2 = "0.9"
 rustix = { version = "1", features = ["net"] }

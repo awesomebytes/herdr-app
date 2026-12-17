@@ -184,7 +184,9 @@ impl Page {
                         f32::from(bounds.size.height).round() as i32,
                         w.scale_factor(),
                     );
-                    if bounds.intersect(&w.content_mask().bounds).is_empty() {
+                    if !w.visibility().is_visible()
+                        || bounds.intersect(&w.content_mask().bounds).is_empty()
+                    {
                         if s.size.take().is_some() {
                             s.send(json!(["hide"]));
                         }
@@ -201,7 +203,8 @@ impl Page {
             .on_hover(cx.listener(|s, over: &bool, _, _| {
                 s.send(json!(["hover", over]));
             }))
-            .on_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+                s.animate(w, cx);
                 s.key(&e.keystroke, true);
                 cx.stop_propagation()
             }))
@@ -209,12 +212,14 @@ impl Page {
                 s.key(&e.keystroke, false);
                 cx.stop_propagation()
             }))
-            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, _| {
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
                 if s.menu.is_none() {
+                    s.animate(w, cx);
                     s.pointer("move", e.position, e.modifiers, e.pressed_button, (0, 0));
                 }
             }))
-            .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
+            .on_scroll(cx.listener(|s, e: &ScrollEvent, w, cx| {
+                s.animate(w, cx);
                 let (x, y, precise) = s.wheel.delta(e.delta, e.source);
                 if x != 0 || y != 0 {
                     s.pointer(
@@ -236,6 +241,7 @@ impl Page {
                 .on_mouse_down(
                     button,
                     cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                        s.animate(w, cx);
                         w.focus(&s.focus, cx);
                         if s.menu.take().is_some() {
                             cx.notify()

@@ -212,6 +212,8 @@ struct Page {
     bounds: Bounds<Pixels>,
     size: Option<(i32, i32, f32)>,
     refresh: u32,
+    #[cfg(target_os = "linux")]
+    ticks: u8,
     status: String,
     failed: bool,
     image: Option<SharedFrame>,
@@ -236,6 +238,13 @@ impl Page {
             std::future::ready(())
         })
         .detach();
+        cx.observe_window_visibility(window, |page, visibility, _, cx| {
+            if !visibility.is_visible() && page.size.take().is_some() {
+                page.send(json!(["hide"]));
+            }
+            cx.notify();
+        })
+        .detach();
         cx.observe_window_display(window, |_, _, cx| cx.notify())
             .detach();
         let focus = cx.focus_handle();
@@ -257,6 +266,8 @@ impl Page {
             bounds: Bounds::default(),
             size: None,
             refresh: 0,
+            #[cfg(target_os = "linux")]
+            ticks: 0,
             status: "Starting browser…".into(),
             failed: false,
             image: None,
@@ -329,9 +340,46 @@ impl Page {
         Ok(())
     }
 
+    // Keep the frame source armed across a few late paints. Stop after
+    // the last change so a static browser does not redraw the terminal.
+    fn animate(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if self.size.is_some() {
+            if self.ticks == 0 {
+                self.tick(_window, _cx);
+            }
+            self.ticks = 8;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            let _ = this.update(cx, |page, cx| {
+                if page.size.is_none()
+                    || page.backend.is_none()
+                    || !window.visibility().is_visible()
+                {
+                    page.ticks = 0;
+                    return;
+                }
+                page.send(json!(["tick"]));
+                page.ticks -= 1;
+                if page.ticks > 0 {
+                    if let Some(frame) = &page.image {
+                        window.present_dynamic_image(&frame.lock().unwrap().image);
+                    }
+                    page.tick(window, cx);
+                }
+            });
+        });
+    }
+
     fn event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             Event::Paint(frame) => {
+                self.animate(window, cx);
                 let mut state = frame.lock().unwrap();
                 state.queued = false;
                 #[cfg(target_os = "linux")]

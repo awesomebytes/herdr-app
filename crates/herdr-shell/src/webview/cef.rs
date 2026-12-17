@@ -323,14 +323,23 @@ fn run(
         }
     });
     let result = (|| -> Result<()> {
+        #[cfg(target_os = "linux")]
+        let mut software = dma_buf::Software::default();
         while let Some((id, event)) = read_event(&mut output)? {
             let sink = routes.lock().unwrap().get(&id).cloned();
             #[cfg(target_os = "linux")]
-            if let Packet::Event(Event::Info(kind, payload)) = &event
-                && kind == "dma"
-            {
-                dma_buf::present(&socket, sink, payload)?;
-                continue;
+            if let Packet::Event(Event::Info(kind, payload)) = &event {
+                match kind.as_str() {
+                    "dma" => {
+                        dma_buf::present(&socket, sink, payload)?;
+                        continue;
+                    }
+                    "shm" => {
+                        software.present(&socket, sink, payload)?;
+                        continue;
+                    }
+                    _ => {}
+                }
             }
             if let Some(sink) = sink {
                 sink.deliver(event)?;
@@ -475,6 +484,13 @@ fn launch(helper: &Path, engine: &Path, run: &Path) -> Result<Command> {
     let mut cmd = Command::new(exe);
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|s| !s.is_empty());
     let wayland = wayland && !use_shared_images();
+    // External BeginFrames already bound the cadence. A second
+    // Chromium limiter skips frames on slightly early ticks.
+    cmd.arg("--disable-frame-rate-limit");
+    if !use_shared_images() {
+        // Avoid a synchronous full-surface readback before each CPU paint.
+        cmd.arg("--disable-gpu-compositing");
+    }
     if !wayland {
         cmd.env("GDK_BACKEND", "x11");
     }

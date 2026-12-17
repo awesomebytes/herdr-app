@@ -102,6 +102,10 @@ impl ImageDevice for Device {
             },
         );
         Ok(Arc::new(Image {
+            staging: parking_lot::Mutex::new(wgpu::util::StagingBelt::new(
+                (*self.device).clone(),
+                1024 * 1024,
+            )),
             device: self.device.clone(),
             queue: self.queue.clone(),
             texture,
@@ -110,6 +114,7 @@ impl ImageDevice for Device {
 }
 
 pub(crate) struct Image {
+    staging: parking_lot::Mutex<wgpu::util::StagingBelt>,
     pub device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     pub texture: wgpu::Texture,
@@ -131,22 +136,59 @@ impl ImageTexture for Image {
                 && bytes.len() == width as usize * height as usize * 4,
             "invalid BGRA upload"
         );
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                origin: wgpu::Origin3d { x, y, z: 0 },
-                ..self.texture.as_image_copy()
-            },
-            bytes,
-            wgpu::TexelCopyBufferLayout {
-                bytes_per_row: Some(width * 4),
-                ..Default::default()
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
+        let destination = wgpu::TexelCopyTextureInfo {
+            origin: wgpu::Origin3d { x, y, z: 0 },
+            ..self.texture.as_image_copy()
+        };
+        let extent = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let row = width * 4;
+        let mut layout = wgpu::TexelCopyBufferLayout {
+            bytes_per_row: Some(row),
+            ..Default::default()
+        };
+        if bytes.len() < 512 * 1024 {
+            self.queue.write_texture(destination, bytes, layout, extent);
+            return Ok(());
+        }
+        // Reuse mapped upload buffers for large repaints. Queue writes
+        // would allocate a full 4K staging buffer on every scroll frame.
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let stride = row.next_multiple_of(align);
+        let mut belt = self.staging.lock();
+        let slice = belt.allocate(
+            wgpu::BufferSize::new(u64::from(stride) * u64::from(height)).unwrap(),
+            wgpu::BufferSize::new(u64::from(align)).unwrap(),
         );
+        {
+            let mut mapped = slice.get_mapped_range_mut()?;
+            if stride == row {
+                mapped.copy_from_slice(bytes);
+            } else {
+                for (i, line) in bytes.chunks_exact(row as usize).enumerate() {
+                    let start = i * stride as usize;
+                    mapped
+                        .slice(start..start + line.len())
+                        .copy_from_slice(line);
+                }
+            }
+        }
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        layout.offset = slice.offset();
+        layout.bytes_per_row = Some(stride);
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: slice.buffer(),
+                layout,
+            },
+            destination,
+            extent,
+        );
+        belt.finish_and_recall_on_submit(&encoder);
+        self.queue.submit([encoder.finish()]);
         Ok(())
     }
 

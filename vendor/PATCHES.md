@@ -19,7 +19,7 @@ To upgrade a crate later, import the new pristine tarball and replay only the `f
 | Crate | Path | Base Version | Patches | Notes |
 | --- | --- | --- | ---: | --- |
 | `gpui-pre` | `vendor/gpui-pre` | `0.3.14` | 16 | Updated `0.3.8 -> 0.3.14` (G11 keeps `DummyKeyboardMapper` loading for Windows bindings; G12 carries `Window::refresh_view_in_prepaint`; G13 dismisses hover tooltips on mouse press) |
-| `gpui-pre-wgpu` | `vendor/gpui-pre-wgpu` | `0.3.14` | 7 | Updated `0.3.8 -> 0.3.14` |
+| `gpui-pre-wgpu` | `vendor/gpui-pre-wgpu` | `0.3.14` | 8 | Updated `0.3.8 -> 0.3.14` |
 | `gpui-pre-linux` | `vendor/gpui-pre-linux` | `0.3.14` | 9 | Updated `0.3.8 -> 0.3.14` |
 | `gpui-pre-apple` | `vendor/gpui-pre-apple` | `0.3.14` | 6 | Updated `0.3.8 -> 0.3.14` (A1 narrowed; A3 moved from `gpui-pre-macos`; A4 backports zed `#67486` `CADisplayLink`; A5 adds the activity check for M11) |
 | `gpui-pre-macos` | `vendor/gpui-pre-macos` | `0.3.14` | 9 | Updated `0.3.8 -> 0.3.14` (M1 dropped; M2 narrowed to macOS <= 13; M6 moved to A3; M8 added for Rust 1.95.0; M9 keeps `Selection` blur below macOS 26; M10 backports zed `#67486` `CADisplayLink`; M11 draws `CADisplayLink` ticks from the main queue) |
@@ -71,6 +71,7 @@ Pristine import commit: `chore(vendor): import gpui-pre-wgpu 0.3.14`
 | W5 | `fix(vendor): implement CosmicTextSystem::font_table for terminal metrics` *(orig `738fce4` PR `#795`)* | Implements `CosmicTextSystem::font_table` via `ttf_parser::RawFace`. | Paired with G9 for exact Ghostty terminal cell metrics on Linux. | **Missing**. | **Stage 2c**: `src/terminal.rs::ghostty_cells_and_clusters_at_fractional_scales` on Linux. | Delete with G9. |
 | W6 | `fix(vendor): update dynamic bgra image regions in place` | Updates packed BGRA regions of a retained atlas tile. | Avoid replacing the browser texture on every paint. | Missing. | Web view damage tests and live animated patch capture. | GPUI supports mutable textures with region uploads. |
 | W7 | `fix(vendor): support worker uploads and vulkan dma-buf import on linux` | Binds worker textures to the scene and presents updates without layout. | Keep live browser pixels off the UI thread. | Missing. | Linux Vulkan and software browser captures, resize and tab tests. | GPUI exposes a thread-safe texture API with external memory support. |
+| W8 | `perf(webview): pace linux paints from the window frame clock` | Reuse mapped upload buffers for large BGRA regions on Linux. | Avoid a new staging allocation for every frame at 4K. | Missing. | Sandbox software scroll and resize on X11 and Wayland. | Upstream supplies a reusable bulk upload path. |
 
 ---
 
