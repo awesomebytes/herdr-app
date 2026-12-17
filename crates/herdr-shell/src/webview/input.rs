@@ -82,6 +82,44 @@ fn refresh_hz(interval: Option<std::time::Duration>) -> u32 {
     })
 }
 
+// CEF accepts integer wheel deltas, but an individual trackpad sample can
+// be smaller than one pixel. Keep the rounding error on each axis per view.
+#[derive(Default)]
+pub(super) struct Wheel {
+    remainder: Point<f32>,
+}
+
+impl Wheel {
+    fn delta(&mut self, delta: ScrollDelta, source: ScrollSource) -> (i32, i32, bool) {
+        let (distance, precise) = match delta {
+            ScrollDelta::Pixels(pixels) => {
+                // Wayland GPUI scales wl_pointer.axis by 3. Chromium uses
+                // 120 pixels per 10 axis units. Touchscreen pans are 1:1.
+                let factor = if cfg!(target_os = "linux") && source == ScrollSource::Pointer {
+                    4.0
+                } else {
+                    1.0
+                };
+                (pixels.map(|v| f32::from(v) * factor), true)
+            }
+            ScrollDelta::Lines(lines) => {
+                // Both XI2 valuators and Wayland value120 report fractions
+                // of GPUI's three lines per notch. Leave whole notches to
+                // Chromium's smooth wheel animator.
+                let fractional = |v: f32| (v - (v / 3.).round() * 3.).abs() > 0.0001;
+                (lines * 40., fractional(lines.x) || fractional(lines.y))
+            }
+        };
+        if !precise {
+            self.remainder = Point::default();
+        }
+        let total = distance + self.remainder;
+        let rounded = total.map(f32::round);
+        self.remainder = total - rounded;
+        (rounded.x as i32, rounded.y as i32, precise)
+    }
+}
+
 impl Page {
     fn key(&self, key: &Keystroke, down: bool) {
         let m = key.modifiers;
@@ -177,14 +215,16 @@ impl Page {
                 }
             }))
             .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
-                let d = e.delta.pixel_delta(px(32.));
-                s.pointer(
-                    "wheel",
-                    e.position,
-                    e.modifiers,
-                    None,
-                    (f32::from(d.x).round() as i32, f32::from(d.y).round() as i32),
-                );
+                let (x, y, precise) = s.wheel.delta(e.delta, e.source);
+                if x != 0 || y != 0 {
+                    s.pointer(
+                        if precise { "preciseWheel" } else { "wheel" },
+                        e.position,
+                        e.modifiers,
+                        None,
+                        (x, y),
+                    );
+                }
                 cx.stop_propagation();
             }));
         for (button, index) in [
@@ -357,8 +397,30 @@ impl EntityInputHandler for Page {
 }
 
 #[cfg(test)]
-mod refresh_tests {
-    use super::refresh_hz;
+mod tests {
+    use super::{ScrollDelta, ScrollSource, Wheel, point, px, refresh_hz};
+
+    #[test]
+    fn wheel_preserves_fractions_and_both_axes() {
+        let mut wheel = Wheel::default();
+        let delta = |x, y| ScrollDelta::Lines(point(x, y));
+        let pointer = ScrollSource::Pointer;
+        assert_eq!(wheel.delta(delta(0., -3.), pointer), (0, -120, false));
+        assert_eq!(wheel.delta(delta(6., 0.), pointer), (240, 0, false));
+        assert_eq!(wheel.delta(delta(0.25, -1.5), pointer), (10, -60, true));
+        let mut sum = (0, 0);
+        for _ in 0..40 {
+            let (x, y, precise) = wheel.delta(
+                ScrollDelta::Pixels(point(px(-0.125), px(0.25))),
+                ScrollSource::Touch,
+            );
+            assert!(precise);
+            sum.0 += x;
+            sum.1 += y;
+        }
+        assert_eq!(sum, (-5, 10));
+    }
+
     use std::time::Duration;
 
     #[test]

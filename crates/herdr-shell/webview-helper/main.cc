@@ -467,9 +467,12 @@ class View final : public CefClient,
       e.modifiers = a->GetInt(5);
       if (text == "move" || text == "leave")
         host->SendMouseMoveEvent(e, text == "leave");
-      else if (text == "wheel")
+      else if (text == "wheel" || text == "preciseWheel") {
+        // CEF supplies the gesture phases internally.
+        if (text == "preciseWheel")
+          e.modifiers |= EVENTFLAG_PRECISION_SCROLLING_DELTA;
         host->SendMouseWheelEvent(e, a->GetInt(6), a->GetInt(7));
-      else
+      } else
         host->SendMouseClickEvent(
             e, static_cast<cef_mouse_button_type_t>(a->GetInt(6)), text == "up",
             a->GetInt(7));
