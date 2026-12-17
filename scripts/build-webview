@@ -12,7 +12,8 @@ import tarfile
 root = Path(__file__).resolve().parents[1]
 source = root / "crates/herdr-shell/webview-helper"
 build = root / "target/webview-helper"
-arm = platform.machine().lower() in ("arm64", "aarch64")
+cross_mac = sys.platform == "darwin" and os.environ.get("HERDR_MAC_ARM64") == "1"
+arm = cross_mac or platform.machine().lower() in ("arm64", "aarch64")
 target = {
     "darwin": "macosarm64" if arm else "macosx64",
     "linux": "linuxarm64" if arm else "linux64",
@@ -59,6 +60,8 @@ config = [
     "cmake", "-S", source, "-B", build, f"-DCEF_ROOT={sdk.as_posix()}",
     "-DCMAKE_BUILD_TYPE=Release",
 ]
+if cross_mac:
+    config.extend(["-DPROJECT_ARCH=arm64", "-DCMAKE_OSX_ARCHITECTURES=arm64"])
 if os.name == "nt":
     # No ATL controls are needed in a windowless helper.
     config.append("-DUSE_ATL=OFF")
