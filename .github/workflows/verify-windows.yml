@@ -1,0 +1,72 @@
+name: Verify Windows fork installer
+on:
+  push:
+    branches: [ci/install-win-ebd4a53-pipe]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  install:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ebd4a53db31031c81f6710e6a06bc5d5f642cf05
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          run-id: 50137439566
+          github-token: ${{ github.token }}
+          name: package-windows-x86_64
+          path: dist
+      - name: Test the release installer on an isolated profile
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = Join-Path $env:RUNNER_TEMP "webview"
+          $env:HERDR_APP_HOME = "$root\home"
+          $env:LOCALAPPDATA = "$root\appdata"
+          $env:HERDR_TELEMETRY = "0"
+          $env:HERDR_APP_NO_UPDATE = "1"
+          $env:TEMP = "$root\temp"
+          $env:TMP = $env:TEMP
+          New-Item -Type Directory -Path "$root\temp","$root\appdata\Programs\herdr-core","dist\app" | Out-Null
+          $core = "$root\appdata\Programs\herdr-core\herdr-core.exe"
+          Set-Content -Path $core -Value "fixture"
+          $checksum = (Get-FileHash dist\herdr-app-windows-x86_64.tar.gz -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($checksum -ne "391af62bb4c60bee2c3c8bc7fb3b02242a1d8ca6c6e64198f8c0103eda3e9835") { throw "artifact differs" }
+          $env:HERDR_RELEASES_URL = "http://127.0.0.1:25517"
+          $url = "$env:HERDR_RELEASES_URL/herdr-app-windows-x86_64.tar.gz"
+          $manifest = @{version="0.1.21-webview.202612171923";targets=@{"windows-x86_64"=@{url=$url;sha256=$checksum}}}
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content dist\app\latest.json -Encoding ASCII
+          $server = Start-Process python -ArgumentList "-m","http.server","25517","--bind","127.0.0.1","--directory","dist" -NoNewWindow -PassThru
+          try {
+            Start-Sleep -Seconds 2
+            Get-Content -Raw scripts\install-webview.ps1 | Invoke-Expression
+            $dir = "$env:LOCALAPPDATA\Programs\herdr-app"
+            $mod = "$env:HERDR_APP_HOME\mods\browser"
+            foreach ($f in "mod.json","main.js","link.js") {
+              if ((Get-FileHash "$mod\$f").Hash -ne (Get-FileHash "$dir\browser\$f").Hash) { throw "invalid mod" }
+            }
+            if (-not (Test-Path "$dir\herdr-webview.dll")) { throw "missing helper" }
+            if ((Get-Content $core) -ne "fixture") { throw "existing core changed" }
+            $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath("Programs")) "Herdr.lnk"))
+            if ($link.TargetPath -ne "$dir\herdr-app.exe") { throw "shortcut target mismatch" }
+            @'
+          import subprocess,sys
+          exe,mod=sys.argv[1:]
+          for args in [['--version'],['check',mod]]:
+              p=subprocess.run([exe]+args,capture_output=True,timeout=60)
+              print(args,hex(p.returncode),p.stdout,p.stderr,flush=True)
+              assert p.returncode==0
+              if args[0]=='--version':
+                  assert p.stdout.strip()==b'herdr-app 0.1.21-webview.202612171923'
+              else:
+                  assert b'check passed:' in p.stdout+p.stderr
+          '@ | python - "$dir\herdr-app.exe" $mod
+            if ($LASTEXITCODE) { throw "app version or mod check" }
+            Write-Host "PASS Windows package, shortcut, preserved core and browser mod"
+          } finally {
+            if (-not $server.HasExited) { $server.Kill() }
+          }
