@@ -87,6 +87,18 @@ describe("mod API lock (Gate 2: TypeScript compiler assignability)", () => {
     }
   });
 
+  test("a mapped host handle keeps method inputs distinct from returned values", () => {
+    const kit = `declare module "widget" {
+      export type Anchor = "left" | "right";
+      export interface Element { anchor(at: Anchor): void; click(): void; }
+      export function child(page: Omit<Element, "click">): void;
+    }`;
+    const widened = kit.replace('"right"', '"right" | "center"');
+    const output = (text: string) => text.replace("click(): void;", "click(): void; current(): Anchor;");
+    expect(checkApiCompatibility(kit, "", widened, "").ok).toBe(true);
+    expect(checkApiCompatibility(output(kit), "", output(widened), "").ok).toBe(false);
+  });
+
   // --- Breaking changes (method bivariance, narrowing, removals) ---
 
   test("fails on renamed method", () => {

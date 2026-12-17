@@ -1392,7 +1392,13 @@ function collectTypePolarities(
             walkTypeNode(d.type, effectivePolarity);
           }
         }
-        walkType(checker.getTypeOfSymbol(prop), effectivePolarity, depth + 1);
+        // Mapped types such as Omit<NativeElement, ...> retain the methods
+        // of the host handle. Passing the mapped element as a child does
+        // not make those methods callbacks supplied by the mod.
+        const handleMethod = ((t as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped) !== 0 &&
+          prop.getDeclarations()?.some(d => ts.isMethodSignature(d) &&
+            ts.isInterfaceDeclaration(d.parent) && isHandleName(d.parent.name.text));
+        walkType(checker.getTypeOfSymbol(prop), handleMethod ? 1 : effectivePolarity, depth + 1);
       }
     }
   };
