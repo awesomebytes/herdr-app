@@ -2,7 +2,29 @@
 
 Herdr is a desktop app for terminals and coding agents. Keep work in spaces, see which agents need you, and leave terminals running when you close the window.
 
+## Web view fork
+
+This unofficial build uses GitHub Releases and Pages for app updates. Quit Herdr before installing. It replaces the normal user installation, keeps your settings and uses the upstream core. Save custom mods first.
+
+On Linux x86-64 or ARM64 (Ubuntu 24.04) and Apple Silicon macOS run
+
+```sh
+curl -fsSL https://awesomebytes.github.io/herdr-app/app/install.sh | sh
+```
+
+On x64 Windows use PowerShell
+
+```powershell
+irm https://awesomebytes.github.io/herdr-app/app/install.ps1 | iex
+```
+
+On macOS the package is ad hoc signed unless a Developer ID is configured. If Gatekeeper blocks the first launch, check the source and choose **Open Anyway** in **System Settings → Privacy & Security**.
+
+Open **Open browser to the right** from the command palette. Linux and Windows download a verified Chromium runtime on first use. macOS uses WKWebView. See the [browser mod guide](examples/browser/README.md) for link handling and profile sharing. Existing browser mods are kept. Use **Restart to update** when offered. To switch back, quit Herdr, move the browser mod out of the mods folder and use the stock installer below.
+
 ## Install
+
+The following instructions install stock Herdr.
 
 ### Linux and macOS
 
