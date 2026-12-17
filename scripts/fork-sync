@@ -58,7 +58,7 @@ build=true
 if git show origin/gh-pages:source.txt >"$RUNNER_TEMP/previous" 2>/dev/null; then
   if [[ $(cat "$RUNNER_TEMP/previous") == "$app" ]]; then build=false; fi
   last=$(git show origin/gh-pages:app/latest.json | jq -er .version)
-  if [[ $build == true && $(printf '%s\n' "$last" "$stamp" | sort -Vu | head -1) != "$last" || $build == true && $last == "$stamp" ]]; then
+  if [[ $build == true ]] && [[ $last == "$stamp" || $(printf '%s\n' "$last" "$stamp" | sort -Vu | head -1) != "$last" ]]; then
     echo "Not a newer version: $last to $stamp" >&2
     exit 1
   fi

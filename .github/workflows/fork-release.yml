@@ -13,7 +13,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: fork-release
+  group: fork-release-${{ inputs.conflict_test && 'probe' || 'sync' }}
   cancel-in-progress: false
 jobs:
   prepare:
@@ -32,6 +32,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
+      - name: Check channel metadata and updater scripts
+        run: |
+          python3 -m unittest discover -s scripts -p test_fork.py
+          bash -n scripts/fork-sync
+          bash -n scripts/fork-publish
+          sh -n scripts/install-webview.sh
       - name: Rebase both candidates
         id: sync
         env:
@@ -103,8 +109,9 @@ jobs:
         env:
           STAMP: ${{ needs.prepare.outputs.stamp }}
         run: |
-          python3 scripts/build-webview
-          python3 scripts/fork_channel.py stamp "$STAMP"
+          if [[ $RUNNER_OS == Windows ]]; then py=python; else py=python3; fi
+          "$py" scripts/build-webview
+          "$py" scripts/fork_channel.py stamp "$STAMP"
       - name: Package the app
         env:
           HERDR_RELEASES_DEFAULT: https://awesomebytes.github.io/herdr-app

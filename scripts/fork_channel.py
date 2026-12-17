@@ -19,16 +19,27 @@ def upstream():
                      Path("Cargo.toml").read_text())[1]
 
 
+def changelog(version):
+    base, stamp = version.split("-webview.")
+    date = datetime.strptime(stamp, "%Y%m%d%H%M").date()
+    return (f"## [{version}] - {date}\n\n### New\n"
+            f"- **Herdr {base} with web views.** Open the browser beside a terminal "
+            "from the command palette. The helper updates with the app.\n")
+
+
 def stamp(version):
     base = upstream()
     if not re.fullmatch(VERSION, version) or version.partition("-")[0] != base:
         raise ValueError(f"invalid channel version for {base}")
+    note = changelog(version)
     for path in (Path("Cargo.toml"), Path("Cargo.lock")):
         text = path.read_text()
         old = f'name = "herdr-app"\nversion = "{base}"'
         if text.count(old) != 1:
             raise ValueError(f"unexpected app version in {path}")
         path.write_text(text.replace(old, old.replace(base, version)))
+    history = Path("CHANGELOG.md")
+    history.write_text(note + "\n" + history.read_text())
 
 
 def core(data, site):
@@ -74,10 +85,8 @@ def feed(version, site, dist, url):
                 notes=notes, targets=targets)
     folder = site / "app" / version
     folder.mkdir(parents=True, exist_ok=True)
-    base = version.partition("-")[0]
-    (folder / "changelog.md").write_text(
-        f"# {notes}\n\nBased on [Herdr {base}](https://releases.herdr.dev/app/{base}/changelog.md). "
-        f"[Fork changes](https://github.com/{REPO}/commits/webview-{version}).\n")
+    (folder / "changelog.md").write_text(changelog(version))
+    (folder / "manifest.json").write_text(json.dumps(info, indent=2) + "\n")
     (site / "app/latest.json").write_text(json.dumps(info, indent=2) + "\n")
 
 

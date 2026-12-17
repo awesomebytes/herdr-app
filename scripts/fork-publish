@@ -30,7 +30,10 @@ fi
 test -s site/app/latest.json
 cp scripts/install-webview.sh site/app/install.sh
 cp scripts/install-webview.ps1 site/app/install.ps1
-git --work-tree="$PWD/site" add -f --all -- .
+while IFS= read -r -d '' file; do
+  blob=$(git hash-object -w "$file")
+  git update-index --add --cacheinfo "100644,$blob,${file#site/}"
+done < <(find site -type f -print0)
 tree=$(git write-tree)
 deploy=true
 if [[ ${#parents[@]} -gt 0 && $tree == "$(git rev-parse 'origin/gh-pages^{tree}')" ]]; then
