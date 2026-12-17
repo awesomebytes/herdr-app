@@ -20,6 +20,8 @@ using Args = CefRefPtr<CefListValue>;
 class View;
 std::map<int, CefRefPtr<View>> views;
 bool stopping = false;
+constexpr int kFocusedFps = 30;
+constexpr int kBackgroundFps = 10;
 
 // ASCII header followed by exactly n bytes, including for arbitrary UTF-8.
 // The host drains the pipe independently of UI presentation.
@@ -279,6 +281,7 @@ class View final : public CefClient,
       if (!focus_)
         host->ImeCancelComposition();
       host->SetFocus(focus_);
+      host->SetWindowlessFrameRate(focus_ ? kFocusedFps : kBackgroundFps);
     } else if (op == "hide") {
       painted_ = CefRect();
       hidden_ = true;
@@ -348,6 +351,7 @@ class View final : public CefClient,
     auto h = b->GetHost();
     h->WasHidden(hidden_);
     h->SetFocus(focus_);
+    h->SetWindowlessFrameRate(focus_ ? kFocusedFps : kBackgroundFps);
     h->WasResized();
     h->Invalidate(PET_VIEW);
     send(id_, "dismiss");
@@ -387,7 +391,7 @@ void dispatch(std::string line) {
     CefWindowInfo info;
     info.SetAsWindowless(kNullWindowHandle);
     CefBrowserSettings settings;
-    settings.windowless_frame_rate = 60;
+    settings.windowless_frame_rate = kFocusedFps;
     if (!CefBrowserHost::CreateBrowserSync(info, view, args->GetString(2),
                                            settings, nullptr, nullptr)) {
       views.erase(id);
