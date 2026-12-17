@@ -1,4 +1,4 @@
-import { run } from "herdr";
+import { panes, run, shared } from "herdr";
 
 export function handleLink({ link, source }) {
   let props;
@@ -14,6 +14,22 @@ export function handleLink({ link, source }) {
     if (split < (windows ? 3 : 1)) return "pass";
     props = { root: path.slice(0, split), url: encodeURIComponent(path.slice(split + 1)) };
   }
-  run("tab.new", { mod: "browser", name: "Browser", props });
+  const direction = shared("browser.links");
+  const tab = panes().filter(p => p.tab === source.tab);
+  const terminal = tab.find(p => p.pane === source.pane && p.terminal);
+  if (!terminal || (direction !== "right" && direction !== "down")) {
+    run("tab.new", { mod: "browser", name: "Browser", props });
+  } else {
+    if (terminal.zoomed) run("pane.zoom", { pane: source.pane });
+    const browsers = tab.filter(p => p.mod === "browser");
+    if (browsers.length) {
+      // Commands reach shown copies only. Keep URLs out of shared.json.
+      const claim = browsers.length > 1 ? Math.random().toString(36) : null;
+      run("browser.visit." + encodeURIComponent(JSON.stringify({ props, claim })));
+    } else {
+      run("pane.split", { pane: source.pane, direction, mod: "browser", props });
+    }
+    run("pane.focus", { pane: source.pane });
+  }
   return "handled";
 }

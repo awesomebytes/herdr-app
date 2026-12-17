@@ -1,6 +1,10 @@
 {
   "place": "none",
   "focusable": true,
+  "palette": [
+    {"title": "Open browser to the right", "command": "pane.split", "args": {"direction": "right", "mod": "browser"}, "words": "split web beside"},
+    {"title": "Open browser below", "command": "pane.split", "args": {"direction": "down", "mod": "browser"}, "words": "split web stacked"}
+  ],
   "link_handlers": [
     {"kind": "file", "pattern": "(?i)\\.html?$"},
     {"kind": "url", "pattern": "(?i)^https?://"}

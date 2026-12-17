@@ -36,12 +36,16 @@ and terminals, open dialogs, popups and floating blocks, show a live
 terminal inside a block, run any app command, run programs (`exec`) and
 fetch URLs, keep state per mod or shared between mods, animate natively.
 
-On Linux and macOS you can embed a page. Import `WebViewState` and
+On Linux, Windows x64 and macOS you can embed a page. Import `WebViewState` and
 `webview` from `gpui-component`. Keep `this.page = WebViewState(url, profile)`
 in init, then render `new webview(this.page, onChange)` inside a sized block.
 For a local report use `WebViewState("index.html", "", "/absolute/report")`.
 Omit the profile or use an empty string for private browsing. A name shares
 cookies and storage with all mods using that profile. See gpui-kit.d.ts.
+The example browser mod adds **Open browser to the right** and **Open browser
+below** to the palette. On a personal layout with the browser link handler,
+click **Links in tabs** to select **Links right** or **Links below**. Subsequent
+terminal links reuse a browser in the same tab.
 
 You can't: style GPUI with HTML or CSS, use Node APIs or `setTimeout`; draw
 outside your block except through overlays; change how a terminal itself
