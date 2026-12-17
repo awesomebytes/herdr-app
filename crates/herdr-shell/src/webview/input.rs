@@ -1,6 +1,32 @@
 use super::*;
 use std::ops::Range;
 
+pub(super) fn cursor(name: &str) -> CursorStyle {
+    match name {
+        "Crosshair" => CursorStyle::Crosshair,
+        "PointingHand" => CursorStyle::PointingHand,
+        "IBeam" => CursorStyle::IBeam,
+        "IBeamCursorForVerticalLayout" => CursorStyle::IBeamCursorForVerticalLayout,
+        "ResizeRight" => CursorStyle::ResizeRight,
+        "ResizeLeft" => CursorStyle::ResizeLeft,
+        "ResizeUp" => CursorStyle::ResizeUp,
+        "ResizeDown" => CursorStyle::ResizeDown,
+        "ResizeUpDown" => CursorStyle::ResizeUpDown,
+        "ResizeLeftRight" => CursorStyle::ResizeLeftRight,
+        "ResizeUpRightDownLeft" => CursorStyle::ResizeUpRightDownLeft,
+        "ResizeUpLeftDownRight" => CursorStyle::ResizeUpLeftDownRight,
+        "ResizeColumn" => CursorStyle::ResizeColumn,
+        "ResizeRow" => CursorStyle::ResizeRow,
+        "OpenHand" => CursorStyle::OpenHand,
+        "ClosedHand" => CursorStyle::ClosedHand,
+        "OperationNotAllowed" => CursorStyle::OperationNotAllowed,
+        "DragCopy" => CursorStyle::DragCopy,
+        "DragLink" => CursorStyle::DragLink,
+        "ContextualMenu" => CursorStyle::ContextualMenu,
+        _ => CursorStyle::Arrow,
+    }
+}
+
 // cef_event_flags_t and Windows virtual key codes are portable CEF ABI.
 fn flags(m: Modifiers, button: Option<MouseButton>) -> u32 {
     ((m.shift as u32) * 2)
@@ -120,6 +146,7 @@ impl Page {
                 });
             })
             .id("browser")
+            .cursor(self.cursor)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| {
                 s.key(&e.keystroke, true);

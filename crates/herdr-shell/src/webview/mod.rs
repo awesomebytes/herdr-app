@@ -217,6 +217,7 @@ struct Page {
     popup: Option<(Point<Pixels>, Size<DevicePixels>, SharedFrame)>,
     menu: Option<(Point<Pixels>, String)>,
     mouse: Point<Pixels>,
+    cursor: CursorStyle,
     marked: String,
     generation: u64,
     zoom: Option<f64>,
@@ -247,6 +248,7 @@ impl Page {
             popup: None,
             menu: None,
             mouse: Point::default(),
+            cursor: CursorStyle::Arrow,
             marked: String::new(),
             generation: 0,
             zoom: None,
@@ -361,6 +363,14 @@ impl Page {
                     }
                     "status" => {
                         self.status = text;
+                        report = false;
+                    }
+                    "cursor" => {
+                        let cursor = input::cursor(&text);
+                        if self.cursor == cursor {
+                            return;
+                        }
+                        self.cursor = cursor;
                         report = false;
                     }
                     "menu" => {

@@ -36,6 +36,62 @@ bool allowed(const std::string& url) {
          url == "about:blank" || url.starts_with("blob:");
 }
 
+// Use names at the process boundary so the host is independent of CEF's
+// platform handles and the numeric values of the SDK's cursor enum.
+const char* cursor_name(cef_cursor_type_t type) {
+  switch (type) {
+    case CT_CROSS:
+    case CT_CELL:
+      return "Crosshair";
+    case CT_HAND:
+      return "PointingHand";
+    case CT_IBEAM:
+      return "IBeam";
+    case CT_VERTICALTEXT:
+      return "IBeamCursorForVerticalLayout";
+    case CT_EASTRESIZE:
+      return "ResizeRight";
+    case CT_WESTRESIZE:
+      return "ResizeLeft";
+    case CT_NORTHRESIZE:
+      return "ResizeUp";
+    case CT_SOUTHRESIZE:
+      return "ResizeDown";
+    case CT_NORTHSOUTHRESIZE:
+      return "ResizeUpDown";
+    case CT_EASTWESTRESIZE:
+      return "ResizeLeftRight";
+    case CT_NORTHEASTRESIZE:
+    case CT_SOUTHWESTRESIZE:
+    case CT_NORTHEASTSOUTHWESTRESIZE:
+      return "ResizeUpRightDownLeft";
+    case CT_NORTHWESTRESIZE:
+    case CT_SOUTHEASTRESIZE:
+    case CT_NORTHWESTSOUTHEASTRESIZE:
+      return "ResizeUpLeftDownRight";
+    case CT_COLUMNRESIZE:
+      return "ResizeColumn";
+    case CT_ROWRESIZE:
+      return "ResizeRow";
+    case CT_GRAB:
+    case CT_MOVE:
+      return "OpenHand";
+    case CT_GRABBING:
+      return "ClosedHand";
+    case CT_NODROP:
+    case CT_NOTALLOWED:
+      return "OperationNotAllowed";
+    case CT_COPY:
+      return "DragCopy";
+    case CT_ALIAS:
+      return "DragLink";
+    case CT_CONTEXTMENU:
+      return "ContextualMenu";
+    default:
+      return "Arrow";
+  }
+}
+
 class View final : public CefClient,
                    public CefRenderHandler,
                    public CefLifeSpanHandler,
@@ -295,6 +351,14 @@ class View final : public CefClient,
                             host.ToString() + ":" + std::to_string(port), cb));
     return true;
   }
+  bool OnCursorChange(Browser browser,
+                      CefCursorHandle,
+                      cef_cursor_type_t type,
+                      const CefCursorInfo&) override {
+    if (active(browser))
+      send(id_, "cursor", cursor_name(type));
+    return true;
+  }
   void OnBeforeContextMenu(Browser b,
                            CefRefPtr<CefFrame>,
                            CefRefPtr<CefContextMenuParams> params,
@@ -447,6 +511,7 @@ class View final : public CefClient,
     h->WasResized();
     h->Invalidate(PET_VIEW);
     send(id_, "dismiss");
+    send(id_, "cursor", "Arrow");
     send(id_, "depth", std::to_string(pages_.size() - 1));
     send(id_, "url", b->GetMainFrame()->GetURL().ToString());
     send(id_, "title", titles_[b->GetIdentifier()]);
