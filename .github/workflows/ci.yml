@@ -6,7 +6,7 @@ name: ci
 
 on:
   push:
-    branches: [master, webview]
+    branches: [ci/full-w3-234cfb3]
   # No paths-ignore here: CI is required to merge, so every PR needs it.
   pull_request:
 
@@ -37,6 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: 234cfb32ae6e9c1029276374842fa4ec18a629db
           persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
         with:
@@ -60,6 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: 234cfb32ae6e9c1029276374842fa4ec18a629db
           persist-credentials: false
       - name: Build the sandboxed Windows CEF helper
         run: |
@@ -75,7 +77,7 @@ jobs:
         include:
           # Match release's glibc floor and native platform runners.
           - { platform: linux-x86_64, runner: ubuntu-22.04 }
-          - { platform: macos-aarch64, runner: macos-15 }
+          - { platform: macos-x86_64, runner: macos-15-intel }
           - { platform: windows-x86_64, runner: windows-2022 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -86,6 +88,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
+          ref: 234cfb32ae6e9c1029276374842fa4ec18a629db
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
@@ -163,6 +166,8 @@ jobs:
           threads=()
           if [ "$RUNNER_OS" = Linux ]; then
             threads=(-- --test-threads 4)
+          elif [ "$RUNNER_OS" = macOS ]; then
+            threads=(-- --test-threads 2)
           fi
           cargo test --locked $PKGS \
             --config 'profile.dev.package."*".opt-level=0' \
