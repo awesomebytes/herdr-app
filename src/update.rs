@@ -1,5 +1,5 @@
 //! The app's own updates. An installed app (Linux: `~/.local/share/herdr-app`,
-//! macOS: `Herdr.app`) checks `releases.herdr.dev/app/latest.json` a little
+//! macOS: `Herdr.app`) checks the configured `app/latest.json` a little
 //! after it opens and every hour, downloads a newer build for this
 //! machine, checks its sha256 and unpacks it next to itself (`<install>.new`).
 //! The frame then shows "Restart"; the swap happens on restart or the next
@@ -71,7 +71,8 @@ fn target() -> String {
 }
 
 fn releases() -> String {
-    std::env::var("HERDR_RELEASES_URL").unwrap_or_else(|_| "https://releases.herdr.dev".into())
+    let default = option_env!("HERDR_RELEASES_DEFAULT").unwrap_or("https://releases.herdr.dev");
+    std::env::var("HERDR_RELEASES_URL").unwrap_or_else(|_| default.into())
 }
 /// The core the app runs, from its `server.status`, and a newer release waiting.
 #[derive(Clone, Default, serde::Serialize)]
@@ -949,6 +950,18 @@ mod tests {
             .args(["-c", "printf '#!/bin/sh\\necho herdr-app %s\\n' \"$2\" > \"$1\" && chmod +x \"$1\"", "sh"])
             .arg(exe)
             .arg(version)).unwrap();
+    }
+
+    #[test]
+    fn webview_releases_order_by_upstream_then_utc_minute() {
+        let first = "0.1.21-webview.202612312359";
+        let next = "0.1.21-webview.202701010000";
+        assert!(newer(next, first));
+        assert!(!newer(first, next));
+        assert!(!newer(next, next));
+        assert!(newer("0.1.22-webview.202601010000", next));
+        assert!(newer("0.1.21", next));
+        assert!(!newer(next, "0.1.21"));
     }
 
     #[test]
