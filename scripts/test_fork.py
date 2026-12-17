@@ -1,3 +1,4 @@
+from contextlib import chdir
 import hashlib
 import io
 import json
@@ -16,6 +17,22 @@ class Channel(unittest.TestCase):
         text = channel.changelog(version)
         self.assertTrue(text.startswith(f"## [{version}] - 2026-12-31\n"))
         self.assertIn("\n- **", text)
+
+    def test_stamp_preserves_utf8_and_handles_windows_checkouts(self):
+        with tempfile.TemporaryDirectory() as directory, chdir(directory):
+            version = "1.2.3-webview.202612312359"
+            package = 'name = "herdr-app"\r\nversion = "1.2.3"\r\n'
+            files = [Path("Cargo.toml"), Path("Cargo.lock")]
+            for path in files:
+                path.write_bytes(package.encode("utf-8"))
+            history = Path("CHANGELOG.md")
+            previous = "## Earlier changes\r\n- 🖍 — 漢字\r\n".encode("utf-8")
+            history.write_bytes(previous)
+            channel.stamp(version)
+            self.assertTrue(history.read_bytes().endswith(previous))
+            for path in files:
+                self.assertIn(version.encode("ascii"), path.read_bytes())
+                self.assertNotIn(b"\r", path.read_bytes())
 
     def test_copy_core_verbatim(self):
         with tempfile.TemporaryDirectory() as directory:

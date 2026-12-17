@@ -16,7 +16,7 @@ VERSION = BASE + r"-webview\.[0-9]{12}"
 
 def upstream():
     return re.search(r'(?m)^name = "herdr-app"\nversion = "(' + BASE + ')"$',
-                     Path("Cargo.toml").read_text())[1]
+                     Path("Cargo.toml").read_text(encoding="utf-8"))[1]
 
 
 def changelog(version):
@@ -33,13 +33,13 @@ def stamp(version):
         raise ValueError(f"invalid channel version for {base}")
     note = changelog(version)
     for path in (Path("Cargo.toml"), Path("Cargo.lock")):
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         old = f'name = "herdr-app"\nversion = "{base}"'
         if text.count(old) != 1:
             raise ValueError(f"unexpected app version in {path}")
-        path.write_text(text.replace(old, old.replace(base, version)))
+        path.write_bytes(text.replace(old, old.replace(base, version)).encode("utf-8"))
     history = Path("CHANGELOG.md")
-    history.write_text(note + "\n" + history.read_text())
+    history.write_bytes((note + "\n").encode("utf-8") + history.read_bytes())
 
 
 def core(data, site):
