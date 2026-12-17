@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -309,38 +308,6 @@ impl Page {
             }
         })
         .detach();
-        if self.backend.as_ref().unwrap().native().is_none() {
-            // A hidden tab no longer paints. Check the last GPUI dispatch
-            // tree without scheduling redraws or requesting browser frames.
-            cx.spawn_in(window, async move |this, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(200))
-                        .await;
-                    if !cx
-                        .update(|window, cx| {
-                            let Some(entity) = this.upgrade() else {
-                                return false;
-                            };
-                            entity.update(cx, |page, _| {
-                                if page.generation != generation || page.failed {
-                                    return false;
-                                }
-                                if page.size.is_some() && !page.focus.is_rendered(window) {
-                                    page.size = None;
-                                    page.send(json!(["hide"]));
-                                }
-                                true
-                            })
-                        })
-                        .unwrap_or(false)
-                    {
-                        break;
-                    }
-                }
-            })
-            .detach();
-        }
         Ok(())
     }
 
@@ -498,6 +465,22 @@ impl Render for Page {
         if let Some(native) = self.backend.as_ref().and_then(|b| b.native()) {
             return panel.child(native).into_any_element();
         }
+        // GPUI retains element state through cached paints and releases it
+        // when the element leaves the scene. Tab switches therefore suspend
+        // CEF without a recurring timer on every open web view.
+        let page = cx.weak_entity();
+        window.use_state(cx, |window, state: &mut Context<()>| {
+            state
+                .on_release_in(window, move |_, window, cx| {
+                    let _ = page.update(cx, |page, _| {
+                        if page.size.is_some() && !page.focus.is_rendered(window) {
+                            page.size = None;
+                            page.send(json!(["hide"]));
+                        }
+                    });
+                })
+                .detach();
+        });
         let surface = |frame: SharedFrame| {
             canvas(
                 |_, _, _| (),
