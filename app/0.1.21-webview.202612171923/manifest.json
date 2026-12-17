@@ -1,0 +1,23 @@
+{
+  "version": "0.1.21-webview.202612171923",
+  "core_min": "0.1.11",
+  "notes": "Herdr 0.1.21-webview.202612171923 with web views for mods",
+  "targets": {
+    "linux-x86_64": {
+      "url": "https://github.com/awesomebytes/herdr-app/releases/download/webview-0.1.21-webview.202612171923/herdr-app-linux-x86_64.tar.gz",
+      "sha256": "683e568755ae3d58a1c52444c571601b1e5b01393193fc01b8c36d5d7ffa8d6c"
+    },
+    "linux-aarch64": {
+      "url": "https://github.com/awesomebytes/herdr-app/releases/download/webview-0.1.21-webview.202612171923/herdr-app-linux-aarch64.tar.gz",
+      "sha256": "a5d3ec54e0408c47b5c54d2afafabdbcf2cdeb388c2e93598e4e10404c294e2a"
+    },
+    "macos-aarch64": {
+      "url": "https://github.com/awesomebytes/herdr-app/releases/download/webview-0.1.21-webview.202612171923/herdr-app-macos-aarch64.tar.gz",
+      "sha256": "14e42f87feec89122f69235b1c599c274b3f9537ec5897fc831a41bc7ddd8608"
+    },
+    "windows-x86_64": {
+      "url": "https://github.com/awesomebytes/herdr-app/releases/download/webview-0.1.21-webview.202612171923/herdr-app-windows-x86_64.tar.gz",
+      "sha256": "28334f0de8d5839374d983e7f75306628a22b4fd36703137e51dc6e9d664fbb4"
+    }
+  }
+}
