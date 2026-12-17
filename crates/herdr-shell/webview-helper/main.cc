@@ -707,6 +707,21 @@ class App final : public CefApp, public CefBrowserProcessHandler {
   CefRefPtr<CefBrowserProcessHandler> GetBrowserProcessHandler() override {
     return this;
   }
+#ifdef OS_LINUX
+  void OnBeforeChildProcessLaunch(CefRefPtr<CefCommandLine> child) override {
+    // In software mode Viz needs no X surface. Its X11 frame clock can
+    // skip wheel animation frames even with regular external BeginFrames.
+    // Keep the browser on X11 for the system clipboard and native dialogs.
+    if (child->GetSwitchValue("type") != "gpu-process")
+      return;
+    auto parent = CefCommandLine::GetGlobalCommandLine();
+    if (parent->HasSwitch("disable-gpu-compositing") &&
+        parent->GetSwitchValue("ozone-platform") == "x11") {
+      child->RemoveSwitch("ozone-platform");
+      child->AppendSwitchWithValue("ozone-platform", "headless");
+    }
+  }
+#endif
   void OnContextInitialized() override {
     std::thread([] {
       std::string line;
