@@ -609,7 +609,7 @@ declare module "gpui-kit" {
    * belongs to the render pass that built it; storing one and using it
    * again throws, which no type can prevent.
    */
-  export type Element = NativeElement;
+  export type Element = NativeElement | import("gpui-component").WebViewElement;
 
   /** The fluent builder returned by native and Base element factories. */
   export interface NativeElement {
@@ -22120,6 +22120,51 @@ declare module "gpui-component" {
     hovered: boolean;
     bounds: { x: number; y: number; width: number; height: number };
   }
+  /**
+   * Retain in init(). Omit profile for private browsing. With a root, url is a relative path (empty opens index.html).
+   */
+  export interface WebViewState { readonly __gpuiComponentState: unique symbol;
+    navigate(url: string): void;
+    back(): void;
+    forward(): void;
+    reload(): void;
+    stop(): void;
+    zoom(factor: number): void;
+    find(text: string, forward?: boolean): void;
+    closePopup(): void }
+  /**
+   * Retain in init(). Omit profile for private browsing. With a root, url is a relative path (empty opens index.html).
+   */
+  export function WebViewState(url: string, profile?: string, root?: string): WebViewState;
+  /**
+   * A live browser. Create once per controller per window. Receives navigation, title, history, loading, error and popup changes.
+   */
+  export type WebViewElement = Omit<NativeElement, "disabled" | "selected" | "on_click" | "role" | "transition"> & {
+    /**
+     * Not available on this component: `WebView` does not declare `disabled`, and the runtime refuses it.
+     */
+    disabled: never;
+    /**
+     * Not available on this component: `WebView` does not declare `selected`, and the runtime refuses it.
+     */
+    selected: never;
+    /**
+     * Not available on this component: `WebView` does not declare `on_click`, and the runtime refuses it.
+     */
+    on_click: never;
+    /**
+     * Not available on this component: `WebView` does not declare `role`, and the runtime refuses it.
+     */
+    role: never;
+    /**
+     * Not available on this component: `WebView` does not declare `transition`, and the runtime refuses it.
+     */
+    transition: never;
+  }
+  /**
+   * A live browser. Create once per controller per window. Receives navigation, title, history, loading, error and popup changes.
+   */
+  export const webview: { new(state: WebViewState, onChange?: (url: string, title: string, loading: boolean, canGoBack: boolean, canGoForward: boolean, error: string, popup: boolean, cx: Context) => void): WebViewElement };
 }
 
 declare module "gpui-shell" {

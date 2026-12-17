@@ -309,7 +309,8 @@ pub(crate) fn declarations_with_components(components: &crate::FrozenComponentRe
             out.push_str("Element;\n");
         }
         // Keep unavailable behaviors visible with their explanation while a
-        // `never` parameter refuses every call, including after fluent methods.
+        // `never` property refuses calls and remains assignable to the original
+        // NativeElement interface. A narrower method parameter breaks old callers.
         for behavior in &withheld {
             out.push_str("    /**\n     * Not available on this component: `");
             out.push_str(descriptor.name());
@@ -317,7 +318,7 @@ pub(crate) fn declarations_with_components(components: &crate::FrozenComponentRe
             out.push_str(behavior);
             out.push_str("`, and the runtime refuses it.\n     */\n    ");
             out.push_str(behavior);
-            out.push_str("(unavailable: never): never;\n");
+            out.push_str(": never;\n");
         }
         out.push_str("  }\n");
         for constructor in descriptor.constructors() {
@@ -4293,7 +4294,7 @@ mod tests {
             .chain(["role", "transition"])
         {
             assert!(
-                declarations.contains(&format!("{behavior}(unavailable: never): never;")),
+                declarations.contains(&format!("{behavior}: never;")),
                 "`{behavior}` must be declared uncallable on a component that does not declare it"
             );
         }

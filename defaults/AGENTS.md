@@ -36,7 +36,16 @@ and terminals, open dialogs, popups and floating blocks, show a live
 terminal inside a block, run any app command, run programs (`exec`) and
 fetch URLs, keep state per mod or shared between mods, animate natively.
 
-You can't: use HTML, CSS, a web view, Node APIs or `setTimeout`; draw
+On macOS you can embed a page. Import `WebViewState` and
+`webview` from `gpui-component`. Keep `this.page = WebViewState(url, profile)`
+in init, then render `new webview(this.page, onChange)` inside a sized block.
+For a local report use `WebViewState("index.html", "", "/absolute/report")`.
+Omit the profile or use an empty string for private browsing. A name shares
+cookies and storage with all mods using that profile. See gpui-kit.d.ts.
+Named profiles require macOS 14 or newer. On Linux and Windows the element
+shows that it is unavailable. Offer a link to open in the system browser.
+
+You can't: style GPUI with HTML or CSS, use Node APIs or `setTimeout`; draw
 outside your block except through overlays; change how a terminal itself
 draws text; read or change other mods' code at run time.
 

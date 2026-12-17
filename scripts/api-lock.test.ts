@@ -19,6 +19,7 @@ const { releasedKit, releasedHerdr, currentKit, currentHerdr } = loadRepoApi();
  * must exist in the API baseline (stale entries fail CI).
  */
 const KITCHEN_SINK_ALLOWLIST = new Map<string, string>([
+  ["gpui-component::WebViewState.__gpuiComponentState", "TypeScript-only nominal brand, absent at runtime"],
   // GPUI's headless TestWindow leaves these two OS window manager actions unimplemented!().
   ["gpui-kit::Window.minimize_window", "unimplemented in GPUI TestWindow; needs a real OS window"],
   ["gpui-kit::Window.zoom_window", "unimplemented in GPUI TestWindow; needs a real OS window"],
