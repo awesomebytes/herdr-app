@@ -208,6 +208,7 @@ impl ImageTexture for Image {
         // single encoder. Submit both atomically to preserve ordering.
         let transition = encoder.finish();
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let damage = plane.damage;
         // SAFETY: wgpu owns the destination and its layout transitions.
         // Record into wgpu's encoder, never submit directly to its queue.
         // Keep the import alive until this specific submission completes.
@@ -220,7 +221,13 @@ impl ImageTexture for Image {
             let source = Source::new(&device, size, plane)?;
             encoder.as_hal_mut::<Vulkan, _, _>(|raw| -> Result<()> {
                 let cmd = raw.context("missing Vulkan command buffer")?.raw_handle();
-                source.copy(cmd, device.queue_family_index(), target.raw_handle(), size);
+                source.copy(
+                    cmd,
+                    device.queue_family_index(),
+                    target.raw_handle(),
+                    size,
+                    damage,
+                );
                 Ok(())
             })?;
             source
@@ -354,6 +361,7 @@ impl Source {
         family: u32,
         target: vk::Image,
         size: wgpu::Extent3d,
+        damage: Option<[i32; 4]>,
     ) {
         let range = vk::ImageSubresourceRange::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
@@ -378,11 +386,17 @@ impl Source {
         let layers = vk::ImageSubresourceLayers::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .layer_count(1);
+        let (width, height) = (size.width as i32, size.height as i32);
+        let [x, y, w, h] = damage
+            .filter(|&[x, y, w, h]| {
+                w > 0 && h > 0 && (0..=width - w).contains(&x) && (0..=height - h).contains(&y)
+            })
+            .unwrap_or([0, 0, width, height]);
         let offsets = [
-            vk::Offset3D::default(),
+            vk::Offset3D { x, y, z: 0 },
             vk::Offset3D {
-                x: size.width as i32,
-                y: size.height as i32,
+                x: x + w,
+                y: y + h,
                 z: 1,
             },
         ];

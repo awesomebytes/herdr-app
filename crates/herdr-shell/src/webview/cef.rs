@@ -484,9 +484,6 @@ fn launch(helper: &Path, engine: &Path, run: &Path) -> Result<Command> {
     let mut cmd = Command::new(exe);
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|s| !s.is_empty());
     let wayland = wayland && !use_shared_images();
-    // External BeginFrames already bound the cadence. A second
-    // Chromium limiter skips frames on slightly early ticks.
-    cmd.arg("--disable-frame-rate-limit");
     if !use_shared_images() {
         // Avoid a synchronous full-surface readback before each CPU paint.
         cmd.arg("--disable-gpu-compositing");

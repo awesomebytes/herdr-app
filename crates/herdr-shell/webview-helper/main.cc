@@ -141,7 +141,7 @@ class View final : public CefClient,
 #ifdef OS_LINUX
   void OnAcceleratedPaint(Browser browser,
                           PaintElementType type,
-                          const RectList&,
+                          const RectList& damage,
                           const CefAcceleratedPaintInfo& info) override {
     if (!accelerated_ || hidden_ || !active(browser))
       return;
@@ -159,10 +159,22 @@ class View final : public CefClient,
         out << '[' << popup_.x << ',' << popup_.y << ']';
       else
         out << "null";
+      // A retained, same-size view can use one dirty rectangle. A new
+      // surface, popup or fragmented update needs the complete plane.
+      if (type == PET_VIEW && painted_.width == size.width &&
+          painted_.height == size.height && damage.size() == 1) {
+        const auto& rect = damage.front();
+        out << ",[" << rect.x << ',' << rect.y << ',' << rect.width << ','
+            << rect.height << ']';
+      } else {
+        out << ",null";
+      }
       out << ']';
       send(id_, "dma", out.str());
       // CEF may recycle the plane immediately after we return.
       if (plane_copied()) {
+        if (type == PET_VIEW)
+          painted_ = CefRect(0, 0, size.width, size.height);
         received_ = true;
         return;
       }
@@ -569,8 +581,12 @@ class View final : public CefClient,
 #ifdef OS_LINUX
     if (!timer_)
       idle_frame();
-#endif
+    // GPUI sends one external begin frame per refresh. Give Chromium
+    // headroom for slightly early requests while keeping Viz bounded.
+    rate(std::min(360, 2 * refresh_));
+#else
     rate(refresh_);
+#endif
     idle_at_ = Clock::now() + kIdleDelay;
     if (!idle_pending_ && !focus_ && !hover_)
       check_idle();

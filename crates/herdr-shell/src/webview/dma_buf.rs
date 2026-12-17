@@ -121,7 +121,7 @@ pub(super) fn present(socket: &UnixStream, route: Option<Route>, payload: &str) 
     let Some(route) = route else {
         return (&*socket).write_all(b"1").map_err(Into::into);
     };
-    let (width, height, stride, offset, modifier, bgra, popup): (
+    let (width, height, stride, offset, modifier, bgra, popup, damage): (
         i32,
         i32,
         u32,
@@ -129,6 +129,7 @@ pub(super) fn present(socket: &UnixStream, route: Option<Route>, payload: &str) 
         u64,
         bool,
         Option<(i32, i32)>,
+        Option<[i32; 4]>,
     ) = serde_json::from_str(payload)?;
     let size = size(D(width), D(height));
     let frame = route.target(popup);
@@ -147,6 +148,7 @@ pub(super) fn present(socket: &UnixStream, route: Option<Route>, payload: &str) 
             offset,
             modifier,
             bgra,
+            damage,
         })
     };
     let result = upload();

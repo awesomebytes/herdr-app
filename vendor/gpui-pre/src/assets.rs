@@ -273,6 +273,8 @@ pub struct DmaBuf {
     pub offset: u64,
     pub modifier: u64,
     pub bgra: bool,
+    /// Optional x, y, width, height in the existing destination texture.
+    pub damage: Option<[i32; 4]>,
 }
 
 impl DynamicImage {

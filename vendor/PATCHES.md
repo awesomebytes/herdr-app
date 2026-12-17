@@ -55,6 +55,7 @@ Pristine import commit: `chore(vendor): import gpui-pre 0.3.14`
 | G14 | `fix(vendor): update dynamic bgra image regions in place` | Updates packed BGRA regions of a retained atlas tile. | Avoid replacing the browser texture on every paint. | Missing. | Web view damage tests and live animated patch capture. | GPUI supports mutable textures with region uploads. |
 | G15 | `fix(vendor): support worker uploads and vulkan dma-buf import on linux` | Binds worker textures to the scene and presents updates without layout. | Keep live browser pixels off the UI thread. | Missing. | Linux Vulkan and software browser captures, resize and tab tests. | GPUI exposes a thread-safe texture API with external memory support. |
 | G16 | `fix(webview): match active browser frames to the display` | Use the platform window display when the screen has no global refresh interval. | Match the CEF and GPUI rates on multi-monitor X11. | Missing. | `monitor_with_largest_window_area_drives_refresh` and sandbox scrolling. | Upstream exposes the per-window rate on X11. |
+| G17 | `perf(webview): limit gpu copies to the damaged region` | Pass optional damage bounds with a borrowed DMA-BUF plane. | Reduce GPU work for a small animation at display refresh. | Missing. | Sandbox 20×20 box, scroll and resize tests. | Upstream supports partial external texture updates. |
 
 ---
 
@@ -72,6 +73,7 @@ Pristine import commit: `chore(vendor): import gpui-pre-wgpu 0.3.14`
 | W6 | `fix(vendor): update dynamic bgra image regions in place` | Updates packed BGRA regions of a retained atlas tile. | Avoid replacing the browser texture on every paint. | Missing. | Web view damage tests and live animated patch capture. | GPUI supports mutable textures with region uploads. |
 | W7 | `fix(vendor): support worker uploads and vulkan dma-buf import on linux` | Binds worker textures to the scene and presents updates without layout. | Keep live browser pixels off the UI thread. | Missing. | Linux Vulkan and software browser captures, resize and tab tests. | GPUI exposes a thread-safe texture API with external memory support. |
 | W8 | `perf(webview): pace linux paints from the window frame clock` | Reuse mapped upload buffers for large BGRA regions on Linux. | Avoid a new staging allocation for every frame at 4K. | Missing. | Sandbox software scroll and resize on X11 and Wayland. | Upstream supplies a reusable bulk upload path. |
+| W9 | `perf(webview): limit gpu copies to the damaged region` | Validate single-rectangle damage and restrict the Vulkan blit to that rectangle. | Reduce GPU work for a small animation at display refresh. | Missing. | Sandbox 20×20 box, scroll and resize tests. | Upstream supports partial external texture updates. |
 
 ---
 
