@@ -131,3 +131,6 @@ useless_conversion = "allow"
 
 [build-dependencies]
 cc = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["net"] }

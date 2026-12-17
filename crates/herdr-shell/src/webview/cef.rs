@@ -3,6 +3,7 @@
 use super::{Backend, Event, install};
 use anyhow::{Context, Result, ensure};
 use async_channel::{Receiver, Sender};
+use gpui::{Bounds, DevicePixels as D, Size, point, px, size};
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
@@ -18,44 +19,79 @@ use std::{
     thread,
 };
 
+#[cfg(target_os = "linux")]
+#[path = "dma_buf.rs"]
+mod dma_buf;
+
 type Routes = Arc<Mutex<HashMap<i32, Route>>>;
 
 #[derive(Clone)]
 struct Route {
     events: Sender<Event>,
     frame: super::SharedFrame,
+    #[cfg(target_os = "linux")]
+    device: Option<Arc<dyn gpui::ImageDevice>>,
 }
 
 enum Packet {
     Patch {
-        size: gpui::Size<gpui::DevicePixels>,
-        region: gpui::Bounds<gpui::DevicePixels>,
+        size: Size<D>,
+        region: Bounds<D>,
+        popup: Option<(i32, i32)>,
         pixels: Vec<u8>,
     },
     Event(Event),
 }
 
 impl Route {
+    fn notify(&self, frame: super::SharedFrame, size: Size<D>, popup: Option<(i32, i32)>) {
+        let event = if let Some((x, y)) = popup {
+            Event::Popup(point(px(x as f32), px(y as f32)), size, frame)
+        } else {
+            let mut state = frame.lock().unwrap();
+            if state.queued {
+                return;
+            }
+            state.queued = true;
+            drop(state);
+            Event::Paint(frame)
+        };
+        let _ = self.events.send_blocking(event);
+    }
+
+    fn target(&self, popup: Option<(i32, i32)>) -> super::SharedFrame {
+        if popup.is_some() {
+            Default::default()
+        } else {
+            self.frame.clone()
+        }
+    }
+
     fn deliver(&self, packet: Packet) -> Result<()> {
-        let event = match packet {
-            Packet::Event(event) => event,
+        match packet {
+            Packet::Event(event) => {
+                let _ = self.events.send_blocking(event);
+            }
             Packet::Patch {
                 size,
                 region,
+                popup,
                 pixels,
             } => {
-                // Never skip a delta. Merge into the latest backing store
-                // while GPUI is busy, then present once. No I/O under lock.
-                let mut frame = self.frame.lock().unwrap();
-                frame.image.update(size, region, pixels)?;
-                if frame.queued {
+                // Never skip a delta. Merge on the worker, outside the event
+                // queue, and only tell GPUI when there is new work.
+                let frame = self.target(popup);
+                #[cfg(target_os = "linux")]
+                if let Some(device) = self.device.as_ref() {
+                    let texture = frame.lock().unwrap().image.texture(device.as_ref(), size)?;
+                    texture.write(region, &pixels)?;
+                    self.notify(frame, size, popup);
                     return Ok(());
                 }
-                frame.queued = true;
-                Event::Paint(self.frame.clone())
+                frame.lock().unwrap().image.update(size, region, pixels)?;
+                self.notify(frame, size, popup);
             }
-        };
-        let _ = self.events.send_blocking(event);
+        }
         Ok(())
     }
 }
@@ -109,6 +145,7 @@ impl Cef {
         profile: &str,
         url: &str,
         events: Sender<Event>,
+        _window: &gpui::Window,
         cx: &mut gpui::App,
     ) -> Self {
         static NEXT: AtomicI32 = AtomicI32::new(1);
@@ -126,7 +163,16 @@ impl Cef {
         } else {
             uuid::Uuid::new_v4().to_string()
         });
+        #[cfg(target_os = "linux")]
+        let device = _window.image_device();
+        #[cfg(target_os = "linux")]
+        let accelerated =
+            device.as_ref().is_some_and(|d| d.supports_dma_buf()) && use_shared_images();
+        #[cfg(not(target_os = "linux"))]
+        let accelerated = false;
         let route = Route {
+            #[cfg(target_os = "linux")]
+            device,
             events,
             frame: Default::default(),
         };
@@ -168,7 +214,7 @@ impl Cef {
             process
         });
         let cef = Self { id, process };
-        cef.send(json!(["open", url]));
+        cef.send(json!(["open", url, accelerated]));
         cef
     }
 }
@@ -249,6 +295,8 @@ fn run(
         .env("HERDR_CEF_ROOT", &engine)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
+    #[cfg(target_os = "linux")]
+    let (socket, child_socket) = dma_buf::channel(&mut command)?;
     // A concurrent fork can briefly hold the copied helper open for
     // writing until exec closes its inherited descriptors.
     let mut delays = [5, 10, 20, 40, 80].into_iter();
@@ -263,6 +311,8 @@ fn run(
             result => break result.context("Starting Chromium helper")?,
         }
     };
+    #[cfg(target_os = "linux")]
+    drop(child_socket);
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
     thread::spawn(move || {
@@ -275,6 +325,13 @@ fn run(
     let result = (|| -> Result<()> {
         while let Some((id, event)) = read_event(&mut output)? {
             let sink = routes.lock().unwrap().get(&id).cloned();
+            #[cfg(target_os = "linux")]
+            if let Packet::Event(Event::Info(kind, payload)) = &event
+                && kind == "dma"
+            {
+                dma_buf::present(&socket, sink, payload)?;
+                continue;
+            }
             if let Some(sink) = sink {
                 sink.deliver(event)?;
             }
@@ -329,20 +386,17 @@ fn read_event(reader: &mut impl BufRead) -> Result<Option<(i32, Packet)>> {
         );
         let mut pixels = vec![0; len];
         reader.read_exact(&mut pixels)?;
-        if kind == "patch" {
-            use gpui::{Bounds, DevicePixels as D, point, size};
-            Packet::Patch {
-                size: size(D(width), D(height)),
-                region: Bounds::new(point(D(x), D(y)), size(D(w), D(h))),
-                pixels,
-            }
+        let popup = (kind == "popup").then_some((x, y));
+        let origin = if popup.is_some() {
+            Default::default()
         } else {
-            Packet::Event(Event::Popup {
-                width: width as u32,
-                height: height as u32,
-                pixels,
-                position: (x, y),
-            })
+            point(D(x), D(y))
+        };
+        Packet::Patch {
+            size: size(D(width), D(height)),
+            region: Bounds::new(origin, size(D(w), D(h))),
+            pixels,
+            popup,
         }
     } else {
         ensure!(len <= 1024 * 1024, "Oversized event");
@@ -382,6 +436,15 @@ fn launch(helper: &Path, engine: &Path, run: &Path) -> Result<Command> {
     Ok(command)
 }
 
+// CEF 156 can advertise DMA-BUF on native Wayland and still fail the
+// first capture. Use Xwayland for the offscreen helper when available.
+// The GPUI window stays on its original display backend.
+#[cfg(target_os = "linux")]
+fn use_shared_images() -> bool {
+    std::env::var_os("HERDR_WEBVIEW_SOFTWARE").is_none()
+        && std::env::var("DISPLAY").is_ok_and(|s| s.starts_with(':'))
+}
+
 #[cfg(target_os = "linux")]
 fn launch(helper: &Path, engine: &Path, run: &Path) -> Result<Command> {
     use std::os::unix::fs::{MetadataExt, symlink};
@@ -411,6 +474,10 @@ fn launch(helper: &Path, engine: &Path, run: &Path) -> Result<Command> {
     fs::copy(helper, &exe)?;
     let mut cmd = Command::new(exe);
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|s| !s.is_empty());
+    let wayland = wayland && !use_shared_images();
+    if !wayland {
+        cmd.env("GDK_BACKEND", "x11");
+    }
     cmd.env("LD_LIBRARY_PATH", run.canonicalize()?)
         .arg("--gtk-version=3")
         .arg(if wayland {
@@ -469,10 +536,10 @@ mod tests {
             read_event(&mut bytes)?,
             Some((
                 2,
-                Packet::Event(Event::Popup {
-                    position: (9, 10),
+                Packet::Patch {
+                    popup: Some((9, 10)),
                     ..
-                })
+                }
             ))
         ));
         assert!(
@@ -485,6 +552,8 @@ mod tests {
     fn coalesces_paints_but_preserves_control_events() -> Result<()> {
         let (events, rx) = async_channel::unbounded();
         let route = Route {
+            #[cfg(target_os = "linux")]
+            device: None,
             events,
             frame: Default::default(),
         };

@@ -1,7 +1,58 @@
 #include <gtk/gtk.h>
 #include "platform.h"
 
-void prepare_platform(int argc, char** argv) {}
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+namespace {
+int channel = -1;
+bool enabled = false;
+}  // namespace
+
+void prepare_platform(int argc, char** argv) {
+  if (auto* value = getenv("HERDR_WEBVIEW_SOCKET")) {
+    int fd = atoi(value);
+    unsetenv("HERDR_WEBVIEW_SOCKET");
+    if (fd > STDERR_FILENO && fcntl(fd, F_SETFD, FD_CLOEXEC) == 0) {
+      channel = fd;
+      enabled = true;
+    }
+  }
+}
+
+bool shared_images_available() {
+  return enabled;
+}
+void disable_shared_images() {
+  enabled = false;
+}
+
+bool send_plane(int fd) {
+  char byte = 0;
+  iovec data{&byte, 1};
+  alignas(cmsghdr) char control[CMSG_SPACE(sizeof(fd))] = {};
+  msghdr message{};
+  message.msg_iov = &data;
+  message.msg_iovlen = 1;
+  message.msg_control = control;
+  message.msg_controllen = sizeof(control);
+  auto* header = CMSG_FIRSTHDR(&message);
+  header->cmsg_level = SOL_SOCKET;
+  header->cmsg_type = SCM_RIGHTS;
+  header->cmsg_len = CMSG_LEN(sizeof(fd));
+  memcpy(CMSG_DATA(header), &fd, sizeof(fd));
+  return sendmsg(channel, &message, MSG_NOSIGNAL) == 1;
+}
+
+bool plane_copied() {
+  char ack;
+  ssize_t result;
+  do {
+    result = recv(channel, &ack, 1, 0);
+  } while (result < 0 && errno == EINTR);
+  return result == 1 && ack == '1';
+}
 void configure_platform(CefSettings& settings) {
   std::string resources = std::string(getenv("HERDR_CEF_ROOT")) + "/Resources";
   CefString(&settings.resources_dir_path) = resources;

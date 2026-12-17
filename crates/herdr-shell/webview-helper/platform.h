@@ -15,3 +15,10 @@ inline std::filesystem::path downloads() {
 void configure_platform(CefSettings& settings);
 void request_credentials(const std::string& host,
                          CefRefPtr<CefAuthCallback> callback);
+
+#ifdef OS_LINUX
+bool shared_images_available();
+void disable_shared_images();
+bool send_plane(int fd);
+bool plane_copied();
+#endif

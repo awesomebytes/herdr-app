@@ -1,13 +1,14 @@
 // Private windowless browser process. All CEF objects live on the CEF UI
 // thread. Only the stdin reader crosses threads, posting immutable commands.
 #include <algorithm>
-#include "include/base/cef_callback.h"
-#include "include/base/cef_bind.h"
 #include <cmath>
 #include <filesystem>
 #include <iostream>
 #include <map>
+#include <sstream>
 #include <thread>
+#include "include/base/cef_bind.h"
+#include "include/base/cef_callback.h"
 #include "include/cef_browser.h"
 #include "include/cef_client.h"
 #include "include/cef_parser.h"
@@ -44,7 +45,17 @@ class View final : public CefClient,
                    public CefContextMenuHandler,
                    public CefDownloadHandler {
  public:
-  explicit View(int id) : id_(id) {}
+  View(int id, bool accelerated) : id_(id), accelerated_(accelerated) {}
+
+  bool create(const CefString& url) {
+    CefWindowInfo info;
+    info.SetAsWindowless(kNullWindowHandle);
+    info.shared_texture_enabled = accelerated_;
+    CefBrowserSettings settings;
+    settings.windowless_frame_rate = kFocusedFps;
+    return CefBrowserHost::CreateBrowserSync(info, this, url, settings, nullptr,
+                                             nullptr) != nullptr;
+  }
   CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
   CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
   CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
@@ -66,6 +77,74 @@ class View final : public CefClient,
     if (!show && active(browser))
       send(id_, "dismiss");
   }
+#ifdef OS_LINUX
+  void OnAcceleratedPaint(Browser browser,
+                          PaintElementType type,
+                          const RectList&,
+                          const CefAcceleratedPaintInfo& info) override {
+    if (!accelerated_ || hidden_ || !active(browser))
+      return;
+    bool packed = info.format == CEF_COLOR_TYPE_BGRA_8888 ||
+                  info.format == CEF_COLOR_TYPE_RGBA_8888;
+    if (packed && info.plane_count == 1 && send_plane(info.planes[0].fd)) {
+      const auto& plane = info.planes[0];
+      const auto& size = info.extra.coded_size;
+      std::ostringstream out;
+      out << '[' << size.width << ',' << size.height << ',' << plane.stride
+          << ',' << plane.offset << ',' << info.modifier << ','
+          << std::boolalpha << (info.format == CEF_COLOR_TYPE_BGRA_8888) << ',';
+      if (type == PET_POPUP)
+        out << '[' << popup_.x << ',' << popup_.y << ']';
+      else
+        out << "null";
+      out << ']';
+      send(id_, "dma", out.str());
+      // CEF may recycle the plane immediately after we return.
+      if (plane_copied()) {
+        received_ = true;
+        return;
+      }
+    }
+    fallback(browser);
+  }
+
+  void fallback(Browser browser) {
+    if (!accelerated_ || closing_ || !active(browser))
+      return;
+    accelerated_ = false;
+    disable_shared_images();
+    CefPostTask(TID_UI,
+                base::BindOnce(
+                    [](CefRefPtr<View> view, Browser old) {
+                      if (!view->active(old) || view->closing_)
+                        return;
+                      std::cerr << "web view: falling back to software paint"
+                                << std::endl;
+                      if (!view->create(old->GetMainFrame()->GetURL())) {
+                        send(view->id_, "failure",
+                             "Could not start software painting");
+                        return;
+                      }
+                      old->GetHost()->CloseBrowser(true);
+                    },
+                    CefRefPtr<View>(this), browser));
+  }
+
+  void check_first_frame(Browser browser) {
+    if (!accelerated_ || received_)
+      return;
+    // A compositor may advertise DMA-BUF but never allocate a frame.
+    CefPostDelayedTask(TID_UI,
+                       base::BindOnce(
+                           [](CefRefPtr<View> view, Browser browser) {
+                             if (!view->hidden_ && !view->received_)
+                               view->fallback(browser);
+                           },
+                           CefRefPtr<View>(this), browser),
+                       1500);
+  }
+#endif
+
   void OnPaint(Browser browser,
                PaintElementType type,
                const RectList& dirty,
@@ -127,6 +206,7 @@ class View final : public CefClient,
     if (closing_ || (!url.empty() && !allowed(url.ToString())))
       return true;
     info.SetAsWindowless(kNullWindowHandle);
+    info.shared_texture_enabled = accelerated_;
     client = this;
     return false;
   }
@@ -148,8 +228,12 @@ class View final : public CefClient,
         send(id_, "failure", "Page closed");
       if (views.empty() && stopping)
         CefQuitMessageLoop();
-    } else if (current && !closing_)
-      show();
+    } else if (!closing_) {
+      if (current)
+        show();
+      else
+        send(id_, "depth", std::to_string(pages_.size() - 1));
+    }
   }
   void close() {
     closing_ = true;
@@ -289,8 +373,12 @@ class View final : public CefClient,
     } else if (op == "size") {
       bounds_ = CefRect(0, 0, a->GetInt(2), a->GetInt(3));
       scale_ = a->GetDouble(4);
-      if (hidden_)
+      if (hidden_) {
         host->WasHidden(false);
+#ifdef OS_LINUX
+        check_first_frame(browser);
+#endif
+      }
       hidden_ = false;
       host->NotifyScreenInfoChanged();
       host->WasResized();
@@ -349,6 +437,10 @@ class View final : public CefClient,
     painted_ = CefRect();
     auto b = pages_.back();
     auto h = b->GetHost();
+#ifdef OS_LINUX
+    received_ = false;
+    check_first_frame(b);
+#endif
     h->WasHidden(hidden_);
     h->SetFocus(focus_);
     h->SetWindowlessFrameRate(focus_ ? kFocusedFps : kBackgroundFps);
@@ -361,6 +453,10 @@ class View final : public CefClient,
     OnLoadingStateChange(b, b->IsLoading(), b->CanGoBack(), b->CanGoForward());
   }
   const int id_;
+  bool accelerated_;
+#ifdef OS_LINUX
+  bool received_ = false;
+#endif
   CefRect bounds_{0, 0, 800, 600}, popup_, painted_;
   float scale_ = 1;
   bool hidden_ = false, focus_ = false, closing_ = false;
@@ -387,13 +483,12 @@ void dispatch(std::string line) {
   int id = args->GetInt(0);
   auto op = args->GetString(1).ToString();
   if (op == "open") {
-    auto view = views[id] = new View(id);
-    CefWindowInfo info;
-    info.SetAsWindowless(kNullWindowHandle);
-    CefBrowserSettings settings;
-    settings.windowless_frame_rate = kFocusedFps;
-    if (!CefBrowserHost::CreateBrowserSync(info, view, args->GetString(2),
-                                           settings, nullptr, nullptr)) {
+    bool accelerated = false;
+#ifdef OS_LINUX
+    accelerated = args->GetBool(3) && shared_images_available();
+#endif
+    auto view = views[id] = new View(id, accelerated);
+    if (!view->create(args->GetString(2))) {
       views.erase(id);
       send(id, "failure", "Could not create browser");
     }

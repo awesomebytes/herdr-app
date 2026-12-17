@@ -3627,6 +3627,7 @@ dependencies = [
  "quickjs-jit-runtime",
  "quickjs-jit-stdlib",
  "reqwest",
+ "rustix",
  "schemars",
  "semver",
  "serde",

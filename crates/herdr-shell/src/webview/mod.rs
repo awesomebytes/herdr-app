@@ -41,12 +41,7 @@ type SharedFrame = Arc<Mutex<Frame>>;
 enum Event {
     Info(String, String),
     Paint(SharedFrame),
-    Popup {
-        width: u32,
-        height: u32,
-        pixels: Vec<u8>,
-        position: (i32, i32),
-    },
+    Popup(Point<Pixels>, Size<DevicePixels>, SharedFrame),
 }
 
 struct Options {
@@ -220,7 +215,7 @@ struct Page {
     status: String,
     failed: bool,
     image: Option<SharedFrame>,
-    popup: Option<(Point<Pixels>, Arc<RenderImage>)>,
+    popup: Option<(Point<Pixels>, Size<DevicePixels>, SharedFrame)>,
     menu: Option<(Point<Pixels>, String)>,
     mouse: Point<Pixels>,
     marked: String,
@@ -229,8 +224,6 @@ struct Page {
 }
 impl Page {
     fn new(options: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.on_release_in(window, |s, window, cx| s.clear_frames(window, cx))
-            .detach();
         let focus = cx.focus_handle();
         cx.on_focus(&focus, window, |s, _, _| s.send(json!(["focus", true])))
             .detach();
@@ -260,14 +253,6 @@ impl Page {
             zoom: None,
         }
     }
-    fn clear_frames(&mut self, window: &mut Window, cx: &mut App) {
-        self.image = None;
-        if let Some((_, image)) = self.popup.take() {
-            cx.drop_image(image, Some(window));
-        }
-        self.menu = None;
-    }
-
     fn resolve(&self, url: &str) -> Result<String> {
         if let Some(root) = &self.local
             && !url.starts_with("https://")
@@ -362,26 +347,21 @@ impl Page {
     fn event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             Event::Paint(frame) => {
-                frame.lock().unwrap().queued = false;
+                let mut state = frame.lock().unwrap();
+                state.queued = false;
+                #[cfg(target_os = "linux")]
+                if self.image.is_some()
+                    && self.size.is_some()
+                    && window.present_dynamic_image(&state.image)
+                {
+                    return;
+                }
+                drop(state);
                 self.image = Some(frame);
                 self.status.clear();
             }
-            Event::Popup {
-                width,
-                height,
-                pixels,
-                position: (x, y),
-            } => {
-                let Some(data) = image::RgbaImage::from_raw(width, height, pixels) else {
-                    return;
-                };
-                let frame = Arc::new(RenderImage::new([image::Frame::new(data)]));
-                if let Some((_, old)) = self
-                    .popup
-                    .replace((point(px(x as f32), px(y as f32)), frame))
-                {
-                    cx.drop_image(old, Some(window))
-                }
+            Event::Popup(position, size, frame) => {
+                self.popup = Some((position, size, frame));
             }
             Event::Info(kind, text) => {
                 let mut report = true;
@@ -406,7 +386,9 @@ impl Page {
                         self.status = text.clone();
                         self.nav.error = text;
                         self.backend = None;
-                        self.clear_frames(window, cx);
+                        self.image = None;
+                        self.popup = None;
+                        self.menu = None;
                         self.marked.clear();
                         self.nav.loading = false;
                     }
@@ -419,9 +401,7 @@ impl Page {
                         report = false;
                     }
                     "dismiss" => {
-                        if let Some((_, old)) = self.popup.take() {
-                            cx.drop_image(old, Some(window))
-                        }
+                        self.popup = None;
                         report = false;
                     }
                     _ => return,
@@ -463,6 +443,7 @@ fn open(
         &options.profile,
         url,
         events,
+        _window,
         _cx,
     )));
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
@@ -517,28 +498,26 @@ impl Render for Page {
         if let Some(native) = self.backend.as_ref().and_then(|b| b.native()) {
             return panel.child(native).into_any_element();
         }
-        if let Some(frame) = &self.image {
-            let frame = frame.clone();
-            panel = panel.child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, (), window, _| {
-                        if let Err(error) =
-                            window.paint_dynamic_image(bounds, &mut frame.lock().unwrap().image)
-                        {
-                            tracing::warn!("web view texture: {error}");
-                        }
-                    },
-                )
-                .size_full(),
+        let surface = |frame: SharedFrame| {
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    if let Err(error) =
+                        window.paint_dynamic_image(bounds, &mut frame.lock().unwrap().image)
+                    {
+                        tracing::warn!("web view texture: {error}");
+                    }
+                },
             )
+        };
+        if let Some(frame) = &self.image {
+            panel = panel.child(surface(frame.clone()).size_full())
         } else {
             panel = panel.child(self.status.clone())
         }
-        if let Some((pos, image)) = &self.popup {
-            let size = image.size(0);
+        if let Some((pos, size, frame)) = &self.popup {
             panel = panel.child(
-                img(image.clone())
+                surface(frame.clone())
                     .absolute()
                     .left(pos.x)
                     .top(pos.y)
