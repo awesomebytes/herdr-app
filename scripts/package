@@ -54,9 +54,26 @@ HERDR_APP_RELEASE=1 cargo build --release --locked ${triple:+--target "$triple"}
 
 if [[ $os == linux ]]; then export TMPDIR=${TMPDIR:-/var/tmp}; fi
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# Local channel tests keep the staging tree under their own scratch root.
+if [[ -z ${HERDR_KEEP_PACKAGE_STAGE:-} ]]; then
+  trap 'rm -rf "$work"' EXIT
+fi
 mkdir -p dist
 out="dist/herdr-app-$target.tar.gz"
+# Keep the helper version and the optional mod in the verified app archive.
+webview() {
+  [[ -n ${HERDR_WEBVIEW_PACKAGE:-} ]] || return 0
+  mkdir -p "$2/browser"
+  cp examples/browser/{main.js,link.js,mod.json,README.md} "$2/browser/"
+  if [[ $os == windows ]]; then
+    cp target/webview-helper/Release/herdr-webview.dll "$1/"
+  else
+    cp target/webview-helper/herdr-webview "$1/"
+    if [[ $os == macos ]]; then
+      scripts/mac-sign "$1/herdr-webview"
+    fi
+  fi
+}
 if [[ $os == linux || $os == windows ]]; then
   dir="$work/herdr-app"
   mkdir -p "$dir"
@@ -67,6 +84,7 @@ if [[ $os == linux || $os == windows ]]; then
   fi
   cp assets/icons/herdr-ui-icon-clean.svg "$dir/herdr-app.svg"
   cp LICENSE THIRD-PARTY-NOTICES "$dir/"
+  webview "$dir" "$dir"
   notices_path=herdr-app/THIRD-PARTY-NOTICES
   tar -czf "$out" -C "$work" herdr-app
 else
@@ -95,6 +113,7 @@ else
     <key>NSHighResolutionCapable</key><true/>
     <key>LSEnvironment</key><dict/></dict></plist>
 PLIST
+  webview "$app/Contents/MacOS" "$app/Contents/Resources"
   scripts/mac-sign "$app"
   tar -czf "$out" -C "$work" Herdr.app
 fi
