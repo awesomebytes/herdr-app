@@ -9,6 +9,8 @@ pub(crate) struct X11Display {
     x_screen_index: usize,
     bounds: Bounds<Pixels>,
     uuid: Uuid,
+    // HERDR: only populated on the window-specific display.
+    pub(super) interval: std::cell::Cell<Option<std::time::Duration>>,
 }
 
 impl X11Display {
@@ -32,6 +34,7 @@ impl X11Display {
                 },
             },
             uuid: Uuid::from_bytes([0; 16]),
+            interval: Default::default(),
         })
     }
 }
@@ -39,7 +42,7 @@ impl X11Display {
 impl PlatformDisplay for X11Display {
     // An X screen spans every monitor, so it has no single refresh rate.
     fn refresh_interval(&self) -> Option<std::time::Duration> {
-        None
+        self.interval.get()
     }
 
     fn id(&self) -> DisplayId {

@@ -272,7 +272,7 @@ pub struct X11WindowState {
     /// Taken when the window is dropped. Its GPU objects use the X connection, so they mustn't
     /// outlive the window, which a display mode switch relies on.
     renderer: Option<WgpuRenderer>,
-    display: Rc<dyn PlatformDisplay>,
+    pub(super) display: Rc<X11Display>,
     input_handler: Option<PlatformInputHandler>,
     appearance: WindowAppearance,
     background_appearance: WindowBackgroundAppearance,
@@ -1310,6 +1310,13 @@ impl X11WindowStatePtr {
             state.input_handler = Some(input_handler);
         };
         bounds.map(|b| b.scale(scale_factor))
+    }
+
+    pub(super) fn device_bounds(&self) -> Bounds<i32> {
+        let state = self.state.borrow();
+        state
+            .bounds
+            .map(|v| (f32::from(v) * state.scale_factor).round() as i32)
     }
 
     pub fn set_bounds(&self, bounds: Bounds<i32>) -> anyhow::Result<()> {

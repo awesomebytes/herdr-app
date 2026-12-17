@@ -3268,7 +3268,10 @@ impl Window {
     /// displays report their maximum rate. Returns `None` when the platform
     /// doesn't report it.
     pub fn refresh_interval(&self, cx: &App) -> Option<Duration> {
+        // HERDR: an X screen spans multiple outputs. Its window-local
+        // display also knows the monitor driving this window's frame timer.
         cx.display_refresh_interval(self.display_id?)
+            .or_else(|| self.platform_window.display()?.refresh_interval())
     }
 
     /// Registers a callback invoked when the window moves to another display

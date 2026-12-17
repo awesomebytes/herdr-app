@@ -211,6 +211,7 @@ struct Page {
     focus: FocusHandle,
     bounds: Bounds<Pixels>,
     size: Option<(i32, i32, f32)>,
+    refresh: u32,
     status: String,
     failed: bool,
     image: Option<SharedFrame>,
@@ -234,6 +235,8 @@ impl Page {
             std::future::ready(())
         })
         .detach();
+        cx.observe_window_display(window, |_, _, cx| cx.notify())
+            .detach();
         let focus = cx.focus_handle();
         cx.on_focus(&focus, window, |s, _, _| s.send(json!(["focus", true])))
             .detach();
@@ -252,6 +255,7 @@ impl Page {
             nav: Navigation::default(),
             bounds: Bounds::default(),
             size: None,
+            refresh: 0,
             status: "Starting browser…".into(),
             failed: false,
             image: None,

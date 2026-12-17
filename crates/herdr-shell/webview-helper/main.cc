@@ -1,6 +1,7 @@
 // Private windowless browser process. All CEF objects live on the CEF UI
 // thread. Only the stdin reader crosses threads, posting immutable commands.
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
@@ -21,7 +22,8 @@ using Args = CefRefPtr<CefListValue>;
 class View;
 std::map<int, CefRefPtr<View>> views;
 bool stopping = false;
-constexpr int kFocusedFps = 30;
+using Clock = std::chrono::steady_clock;
+constexpr auto kIdleDelay = std::chrono::milliseconds(500);
 constexpr int kBackgroundFps = 10;
 
 // ASCII header followed by exactly n bytes, including for arbitrary UTF-8.
@@ -108,7 +110,7 @@ class View final : public CefClient,
     info.SetAsWindowless(kNullWindowHandle);
     info.shared_texture_enabled = accelerated_;
     CefBrowserSettings settings;
-    settings.windowless_frame_rate = kFocusedFps;
+    settings.windowless_frame_rate = refresh_;
     return CefBrowserHost::CreateBrowserSync(info, this, url, settings, nullptr,
                                              nullptr) != nullptr;
   }
@@ -140,6 +142,7 @@ class View final : public CefClient,
                           const CefAcceleratedPaintInfo& info) override {
     if (!accelerated_ || hidden_ || !active(browser))
       return;
+    activity();
     bool packed = info.format == CEF_COLOR_TYPE_BGRA_8888 ||
                   info.format == CEF_COLOR_TYPE_RGBA_8888;
     if (packed && info.plane_count == 1 && send_plane(info.planes[0].fd)) {
@@ -209,6 +212,7 @@ class View final : public CefClient,
                int height) override {
     if (hidden_ || !active(browser))
       return;
+    activity();
     const auto* pixels = static_cast<const char*>(data);
     if (type == PET_POPUP) {
       const auto bytes = size_t(width) * height * 4;
@@ -429,9 +433,16 @@ class View final : public CefClient,
       if (!focus_)
         host->ImeCancelComposition();
       host->SetFocus(focus_);
-      host->SetWindowlessFrameRate(focus_ ? kFocusedFps : kBackgroundFps);
+      activity();
+    } else if (op == "hover") {
+      hover_ = a->GetBool(2);
+      activity();
+    } else if (op == "refresh") {
+      refresh_ = std::clamp(a->GetInt(2), 1, 360);
+      activity();
     } else if (op == "hide") {
       painted_ = CefRect();
+      hover_ = false;
       hidden_ = true;
       host->WasHidden(true);
     } else if (op == "size") {
@@ -444,10 +455,12 @@ class View final : public CefClient,
 #endif
       }
       hidden_ = false;
+      activity();
       host->NotifyScreenInfoChanged();
       host->WasResized();
       host->Invalidate(PET_VIEW);
     } else if (op == "mouse") {
+      activity();
       CefMouseEvent e;
       e.x = a->GetInt(3);
       e.y = a->GetInt(4);
@@ -461,6 +474,7 @@ class View final : public CefClient,
             e, static_cast<cef_mouse_button_type_t>(a->GetInt(6)), text == "up",
             a->GetInt(7));
     } else if (op == "key") {
+      activity();
       CefKeyEvent e;
       e.type = a->GetBool(2) ? KEYEVENT_RAWKEYDOWN : KEYEVENT_KEYUP;
       e.windows_key_code = a->GetInt(3);
@@ -497,6 +511,39 @@ class View final : public CefClient,
   bool active(Browser b) const {
     return !pages_.empty() && pages_.back()->IsSame(b);
   }
+  void rate(int fps) {
+    if (fps != rate_) {
+      pages_.back()->GetHost()->SetWindowlessFrameRate(fps);
+      rate_ = fps;
+    }
+  }
+
+  // Paints include animations that continue after input ends. Keep just
+  // one idle deadline per view, with no polling of hidden or idle pages.
+  void activity() {
+    if (hidden_ || closing_)
+      return;
+    rate(refresh_);
+    idle_at_ = Clock::now() + kIdleDelay;
+    if (!idle_pending_ && !focus_ && !hover_)
+      check_idle();
+  }
+
+  void check_idle() {
+    idle_pending_ = false;
+    if (hidden_ || closing_ || pages_.empty() || focus_ || hover_)
+      return;
+    const auto delay =
+        std::chrono::ceil<std::chrono::milliseconds>(idle_at_ - Clock::now());
+    if (delay.count() <= 0) {
+      rate(std::min(kBackgroundFps, refresh_));
+      return;
+    }
+    idle_pending_ = CefPostDelayedTask(
+        TID_UI, base::BindOnce(&View::check_idle, CefRefPtr<View>(this)),
+        delay.count());
+  }
+
   void show() {
     painted_ = CefRect();
     auto b = pages_.back();
@@ -507,7 +554,8 @@ class View final : public CefClient,
 #endif
     h->WasHidden(hidden_);
     h->SetFocus(focus_);
-    h->SetWindowlessFrameRate(focus_ ? kFocusedFps : kBackgroundFps);
+    rate_ = 0;
+    activity();
     h->WasResized();
     h->Invalidate(PET_VIEW);
     send(id_, "dismiss");
@@ -517,6 +565,9 @@ class View final : public CefClient,
     send(id_, "title", titles_[b->GetIdentifier()]);
     OnLoadingStateChange(b, b->IsLoading(), b->CanGoBack(), b->CanGoForward());
   }
+  int refresh_ = 60, rate_ = 0;
+  bool hover_ = false, idle_pending_ = false;
+  Clock::time_point idle_at_;
   const int id_;
   bool accelerated_;
 #ifdef OS_LINUX

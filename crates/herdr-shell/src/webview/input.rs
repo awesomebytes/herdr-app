@@ -76,6 +76,12 @@ fn vk(key: &str) -> u32 {
             .map_or(0, |n| 111 + n),
     }
 }
+fn refresh_hz(interval: Option<std::time::Duration>) -> u32 {
+    interval.filter(|d| !d.is_zero()).map_or(60, |d| {
+        (1.0 / d.as_secs_f64()).round().clamp(1.0, 360.0) as u32
+    })
+}
+
 impl Page {
     fn key(&self, key: &Keystroke, down: bool) {
         let m = key.modifiers;
@@ -128,8 +134,13 @@ impl Page {
         let mut panel = panel
             .on_paint(move |bounds, w, cx| {
                 w.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
-                entity.update(cx, |s, _| {
+                entity.update(cx, |s, cx| {
                     s.bounds = bounds;
+                    let refresh = refresh_hz(w.refresh_interval(cx));
+                    if s.refresh != refresh || s.size.is_none() {
+                        s.refresh = refresh;
+                        s.send(json!(["refresh", refresh]));
+                    }
                     let size = (
                         f32::from(bounds.size.width).round() as i32,
                         f32::from(bounds.size.height).round() as i32,
@@ -148,6 +159,10 @@ impl Page {
             .id("browser")
             .cursor(self.cursor)
             .track_focus(&self.focus)
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+            .on_hover(cx.listener(|s, over: &bool, _, _| {
+                s.send(json!(["hover", over]));
+            }))
             .on_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| {
                 s.key(&e.keystroke, true);
                 cx.stop_propagation()
@@ -338,5 +353,19 @@ impl EntityInputHandler for Page {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         None
+    }
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::refresh_hz;
+    use std::time::Duration;
+
+    #[test]
+    fn handles_fractional_high_and_unknown_refresh() {
+        for (us, expected) in [(16_683, 60), (8_333, 120), (6_944, 144), (0, 60)] {
+            assert_eq!(refresh_hz(Some(Duration::from_micros(us))), expected);
+        }
+        assert_eq!(refresh_hz(None), 60);
     }
 }
