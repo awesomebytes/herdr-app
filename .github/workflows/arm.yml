@@ -1,0 +1,34 @@
+name: Linux ARM64 package check
+on:
+  push:
+    branches: [ci/arm-3f26d53]
+permissions:
+  contents: read
+jobs:
+  arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 3f26d53e13723a36e4aa0cc972264a2bbd41cef8
+          submodules: true
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.95.0
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.16.0
+      - if: runner.os == 'Linux'
+        run: |
+          scripts/ci-apt pkg-config clang libclang-dev libgtk-3-dev libepoxy-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev libfontconfig-dev libfreetype-dev
+      - name: Compile the Linux ARM64 helper with the pinned SDK
+        run: |
+          scripts/build-webview
+          file target/webview-helper/herdr-webview | grep 'ARM aarch64'
+          if grep -- '-march=x86-64' target/webview-helper/wrapper/CMakeFiles/libcef_dll_wrapper.dir/flags.make; then exit 1; fi
+      - name: Check ARM64 app compilation
+        run: cargo check --locked -p herdr-app
