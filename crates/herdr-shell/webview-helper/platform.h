@@ -20,6 +20,7 @@ void request_credentials(const std::string& host,
 bool shared_images_available();
 void disable_shared_images();
 bool send_plane(int fd);
+std::string read_patch(const CefAcceleratedPaintInfo&, const CefRect&);
 bool share_patch(const char* pixels, size_t stride, size_t row, int height);
 bool plane_copied();
 #endif

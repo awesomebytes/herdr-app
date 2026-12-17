@@ -148,9 +148,25 @@ class View final : public CefClient,
     activity();
     bool packed = info.format == CEF_COLOR_TYPE_BGRA_8888 ||
                   info.format == CEF_COLOR_TYPE_RGBA_8888;
+    const auto& size = info.extra.coded_size;
+    // A new surface, popup or fragmented update needs the complete plane.
+    const auto* rect = type == PET_VIEW && painted_.width == size.width &&
+                               painted_.height == size.height &&
+                               damage.size() == 1
+                           ? &damage.front()
+                           : nullptr;
+    if (packed && info.plane_count == 1 && rect) {
+      auto bytes = read_patch(info, *rect);
+      if (!bytes.empty()) {
+        std::cout << id_ << " patch " << bytes.size() << ' ' << size.width
+                  << ' ' << size.height << ' ' << rect->x << ' ' << rect->y
+                  << ' ' << rect->width << ' ' << rect->height << '\n'
+                  << bytes << std::flush;
+        return;
+      }
+    }
     if (packed && info.plane_count == 1 && send_plane(info.planes[0].fd)) {
       const auto& plane = info.planes[0];
-      const auto& size = info.extra.coded_size;
       std::ostringstream out;
       out << '[' << size.width << ',' << size.height << ',' << plane.stride
           << ',' << plane.offset << ',' << info.modifier << ','
@@ -159,13 +175,9 @@ class View final : public CefClient,
         out << '[' << popup_.x << ',' << popup_.y << ']';
       else
         out << "null";
-      // A retained, same-size view can use one dirty rectangle. A new
-      // surface, popup or fragmented update needs the complete plane.
-      if (type == PET_VIEW && painted_.width == size.width &&
-          painted_.height == size.height && damage.size() == 1) {
-        const auto& rect = damage.front();
-        out << ",[" << rect.x << ',' << rect.y << ',' << rect.width << ','
-            << rect.height << ']';
+      if (rect) {
+        out << ",[" << rect->x << ',' << rect->y << ',' << rect->width << ','
+            << rect->height << ']';
       } else {
         out << ",null";
       }
