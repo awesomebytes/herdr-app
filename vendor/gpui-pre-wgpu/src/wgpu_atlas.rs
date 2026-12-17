@@ -112,6 +112,41 @@ impl WgpuAtlas {
 }
 
 impl PlatformAtlas for WgpuAtlas {
+    // HERDR: register the worker's texture directly, without another upload.
+    #[cfg(target_os = "linux")]
+    fn image_device(&self) -> Option<Arc<dyn gpui::ImageDevice>> {
+        let state = self.0.lock();
+        let b = &state.backend;
+        if b.color_texture_format != wgpu::TextureFormat::Bgra8Unorm {
+            return None;
+        }
+        Some(Arc::new(crate::dma_buf::Device::new(
+            b.device.clone(),
+            b.queue.clone(),
+        )))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn bind_texture(&self, key: AtlasKey, texture: &dyn gpui::ImageTexture) -> Result<AtlasTile> {
+        let source = (texture as &dyn std::any::Any)
+            .downcast_ref::<crate::dma_buf::Image>()
+            .context("unexpected image backend")?;
+        self.0.lock().bind_texture(key, |backend| {
+            anyhow::ensure!(
+                Arc::ptr_eq(&source.device, &backend.device),
+                "image from another device"
+            );
+            let size = gpui::size(
+                DevicePixels(source.texture.width() as i32),
+                DevicePixels(source.texture.height() as i32),
+            );
+            backend
+                .register(size, AtlasTextureKind::Polychrome, source.texture.clone())
+                .allocate(size)
+                .context("could not register image texture")
+        })
+    }
+
     fn get_or_insert_with<'a>(
         &self,
         key: AtlasKey,
@@ -244,6 +279,16 @@ impl WgpuAtlasTextures {
             view_formats: &[],
         });
 
+        self.register(size, kind, texture)
+    }
+
+    fn register(
+        &mut self,
+        size: Size<DevicePixels>,
+        kind: AtlasTextureKind,
+        texture: wgpu::Texture,
+    ) -> &mut WgpuAtlasTexture {
+        let format = texture.format();
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         let texture_list = &mut self.storage[kind];

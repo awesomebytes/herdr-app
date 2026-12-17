@@ -1889,6 +1889,21 @@ impl From<RenderImageParams> for AtlasKey {
 
 #[expect(missing_docs)]
 pub trait PlatformAtlas {
+    // HERDR: optional worker uploads for live images.
+    #[cfg(target_os = "linux")]
+    fn image_device(&self) -> Option<Arc<dyn crate::ImageDevice>> {
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    fn bind_texture(
+        &self,
+        _key: AtlasKey,
+        _texture: &dyn crate::ImageTexture,
+    ) -> Result<AtlasTile> {
+        anyhow::bail!("renderer does not support external images")
+    }
+
     /// The builder runs with the atlas locked and must not re-enter the same atlas.
     fn get_or_insert_with<'a>(
         &self,
@@ -1958,6 +1973,19 @@ impl<Backend: Default> Default for AtlasState<Backend> {
 }
 
 impl<Backend: AtlasBackend> AtlasState<Backend> {
+    // HERDR: adopt a standalone texture into normal atlas retirement.
+    #[cfg(target_os = "linux")]
+    pub fn bind_texture(
+        &mut self,
+        key: AtlasKey,
+        create: impl FnOnce(&mut Backend) -> Result<AtlasTile>,
+    ) -> Result<AtlasTile> {
+        match self.tiles_by_key.entry(key) {
+            Entry::Occupied(entry) => Ok(*entry.get()),
+            Entry::Vacant(entry) => Ok(*entry.insert(create(&mut self.backend)?)),
+        }
+    }
+
     pub fn get_or_insert_with<'a>(
         &mut self,
         key: AtlasKey,

@@ -207,3 +207,8 @@ priority = -1
 [lints.rust.unexpected_cfgs]
 level = "allow"
 priority = 0
+
+# HERDR: import DMA-BUF on the same Vulkan device as wgpu-hal.
+[target.'cfg(target_os = "linux")'.dependencies.ash]
+version = "0.38"
+default-features = false
