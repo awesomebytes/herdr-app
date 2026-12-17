@@ -1,7 +1,7 @@
 name: webview builds
 on:
   push:
-    branches: [webview]
+    branches: [ci/apple-234cfb3]
 permissions:
   contents: read
 concurrency:
@@ -12,52 +12,45 @@ jobs:
   build:
     strategy:
       fail-fast: false
-      # Request the preview Mac after Linux packaging. Start the required
-      # macOS test job first when hosted arm64 runners are in short supply.
-      max-parallel: 1
       matrix:
         include:
-          - { platform: linux-x86_64, runner: ubuntu-24.04 }
-          - { platform: macos-aarch64, runner: macos-15 }
+          - { platform: macos-aarch64, runner: macos-15-intel }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           submodules: true
+          ref: 234cfb32ae6e9c1029276374842fa4ec18a629db
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: 1.95.0
-      - name: Install verified Zig toolchain
+          targets: aarch64-apple-darwin
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.16.0
+      - name: Select the Apple Silicon SDK and CMake target on the Intel host
         run: |
-          if [ "$RUNNER_OS" = Linux ]; then
-            platform=x86_64-linux
-            sha=70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00
-          else
-            platform=aarch64-macos
-            sha=b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489
-          fi
-          curl -fL --max-time 120 --retry 3 "https://ziglang.org/download/0.16.0/zig-$platform-0.16.0.tar.xz" -o zig.tar.xz
-          echo "$sha  zig.tar.xz" | shasum -a 256 -c -
-          tar -xf zig.tar.xz
-          echo "$PWD/zig-$platform-0.16.0" >> "$GITHUB_PATH"
-      - name: Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          scripts/ci-apt pkg-config clang libclang-dev libgtk-3-dev \
-            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libvulkan-dev mesa-vulkan-drivers libfontconfig-dev libfreetype-dev
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          script=Path('scripts/build-webview')
+          contents=script.read_text()
+          contents=contents.replace('arm = platform.machine().lower() in ("arm64", "aarch64")', 'arm = True')
+          contents=contents.replace('"-DCMAKE_BUILD_TYPE=Release",','"-DCMAKE_BUILD_TYPE=Release", "-DPROJECT_ARCH=arm64", "-DCMAKE_OSX_ARCHITECTURES=arm64",')
+          assert 'arm = True' in contents and 'DPROJECT_ARCH=arm64' in contents
+          script.write_text(contents)
+          PYTHON
       - name: Build portable CEF helper
         run: scripts/build-webview
       - name: Build app including native WebKit on macOS
-        run: cargo build --release --locked
+        run: cargo build --release --locked --target aarch64-apple-darwin
       - name: Package side-by-side preview
         run: |
           mkdir -p preview/browser
           cp LICENSE THIRD-PARTY-NOTICES preview/
           cp examples/browser/* preview/browser/
-          cp target/release/herdr-app target/webview-helper/herdr-webview preview/
+          cp target/aarch64-apple-darwin/release/herdr-app target/webview-helper/herdr-webview preview/
           if [ "$RUNNER_OS" = Linux ]; then
             for bin in preview/herdr-*; do
               version=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)
