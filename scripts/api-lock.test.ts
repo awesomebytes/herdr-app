@@ -72,6 +72,33 @@ describe("mod API lock (Gate 2: TypeScript compiler assignability)", () => {
     expect(report.ok).toBe(true);
   });
 
+  test("retained component states survive a release without hiding brand or method changes", () => {
+    const kit = `declare module "gpui-component" {
+      export interface Page { readonly __gpuiComponentState: unique symbol; reload(): void; }
+      export function Page(): Page;
+    }`;
+    expect(checkApiCompatibility(kit, "", kit, "").ok).toBe(true);
+    for (const changed of [
+      kit.replace("unique symbol", "symbol"),
+      kit.replace("reload(): void;", ""),
+      kit.replace("readonly __gpuiComponentState: unique symbol;", ""),
+    ]) {
+      expect(checkApiCompatibility(kit, "", changed, "").ok).toBe(false);
+    }
+  });
+
+  test("a mapped host handle keeps method inputs distinct from returned values", () => {
+    const kit = `declare module "widget" {
+      export type Anchor = "left" | "right";
+      export interface Element { anchor(at: Anchor): void; click(): void; }
+      export function child(page: Omit<Element, "click">): void;
+    }`;
+    const widened = kit.replace('"right"', '"right" | "center"');
+    const output = (text: string) => text.replace("click(): void;", "click(): void; current(): Anchor;");
+    expect(checkApiCompatibility(kit, "", widened, "").ok).toBe(true);
+    expect(checkApiCompatibility(output(kit), "", output(widened), "").ok).toBe(false);
+  });
+
   // --- Breaking changes (method bivariance, narrowing, removals) ---
 
   test("fails on renamed method", () => {

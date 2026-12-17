@@ -597,6 +597,23 @@ function namespaceDeclarations(
           text: `${aliasDecl}${exportPrefix}interface __OldHandle_${name}`,
         });
       }
+      // Splitting identical declarations into two modules gives each unique
+      // symbol a fresh identity. Compare generated state brands by type name
+      // in the probe only, as we do for empty host handles below.
+      if (currentModule === "gpui-component") {
+        for (const member of node.members) {
+          if (ts.isPropertySignature(member) && member.name.getText(sf) === "__gpuiComponentState" &&
+              member.type && ts.isTypeOperatorNode(member.type) &&
+              member.type.operator === ts.SyntaxKind.UniqueKeyword &&
+              member.type.type.kind === ts.SyntaxKind.SymbolKeyword) {
+            edits.push({
+              start: member.type.getStart(sf),
+              end: member.type.getEnd(),
+              text: JSON.stringify(`${currentModule}::${name}`),
+            });
+          }
+        }
+      }
       if (currentModule !== null && emptyHandles.get(currentModule)?.has(name)) {
         const brandKey = `${prefix}${currentModule}::${name}`;
         if (!emittedNominalBrand.has(brandKey)) {
@@ -1375,7 +1392,13 @@ function collectTypePolarities(
             walkTypeNode(d.type, effectivePolarity);
           }
         }
-        walkType(checker.getTypeOfSymbol(prop), effectivePolarity, depth + 1);
+        // Mapped types such as Omit<NativeElement, ...> retain the methods
+        // of the host handle. Passing the mapped element as a child does
+        // not make those methods callbacks supplied by the mod.
+        const handleMethod = ((t as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped) !== 0 &&
+          prop.getDeclarations()?.some(d => ts.isMethodSignature(d) &&
+            ts.isInterfaceDeclaration(d.parent) && isHandleName(d.parent.name.text));
+        walkType(checker.getTypeOfSymbol(prop), handleMethod ? 1 : effectivePolarity, depth + 1);
       }
     }
   };
