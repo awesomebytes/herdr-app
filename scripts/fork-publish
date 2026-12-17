@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Produce the feed only after all targets have passed. This branch also
+# preserves the older changelogs for users who skipped versions.
+set -euo pipefail
+[[ $GITHUB_REPOSITORY == awesomebytes/herdr-app && $GITHUB_REF == refs/heads/release ]]
+[[ $(git rev-parse origin/release) == "$APP" && $(git rev-parse HEAD) == "$APP" ]]
+git config user.name 'github-actions[bot]'
+git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+mkdir site
+export GIT_INDEX_FILE="$RUNNER_TEMP/feed.index"
+parents=()
+if git rev-parse --verify -q origin/gh-pages; then
+  parents=(-p origin/gh-pages)
+  git read-tree origin/gh-pages
+  git checkout-index --all --prefix="$PWD/site/"
+else
+  git read-tree --empty
+fi
+curl -fsSL --retry 3 --max-time 60 https://releases.herdr.dev/core/latest.json -o "$RUNNER_TEMP/core.json"
+python3 scripts/fork_channel.py core "$RUNNER_TEMP/core.json"
+if [[ $BUILD == true ]]; then
+  python3 scripts/fork_channel.py feed "$STAMP"
+  echo "$APP" >site/source.txt
+  tag="webview-$STAMP"
+  # Stage the release privately. The public pointer is always last.
+  gh release create "$tag" dist/herdr-app-*.tar.gz --repo "$GITHUB_REPOSITORY" \
+    --draft --target "$APP" --title "Herdr $STAMP" --notes-file "site/app/$STAMP/changelog.md"
+  gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+fi
+test -s site/app/latest.json
+cp scripts/install-webview.sh site/app/install.sh
+cp scripts/install-webview.ps1 site/app/install.ps1
+git --work-tree="$PWD/site" add -f --all -- .
+tree=$(git write-tree)
+deploy=true
+if [[ ${#parents[@]} -gt 0 && $tree == "$(git rev-parse 'origin/gh-pages^{tree}')" ]]; then
+  # Retry a failed deployment even if the durable feed already advanced.
+  live=https://awesomebytes.github.io/herdr-app
+  if curl -fsSL "$live/source.txt" | cmp - site/source.txt &&
+     curl -fsSL "$live/core/latest.json" | cmp - site/core/latest.json &&
+     curl -fsSL "$live/app/latest.json" | cmp - site/app/latest.json; then
+    deploy=false
+  fi
+else
+  commit=$(git commit-tree "$tree" "${parents[@]}" -m "chore: refresh fork release manifests")
+  git push origin "$commit:refs/heads/gh-pages"
+fi
+echo "deploy=$deploy" >>"$GITHUB_OUTPUT"

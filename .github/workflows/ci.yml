@@ -9,6 +9,11 @@ on:
     branches: [master, webview]
   # No paths-ignore here: CI is required to merge, so every PR needs it.
   pull_request:
+  workflow_call:
+    inputs:
+      candidate:
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -37,6 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.candidate || github.sha }}
           persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
         with:
@@ -60,6 +66,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ inputs.candidate || github.sha }}
           persist-credentials: false
       - name: Build the sandboxed Windows CEF helper
         run: |
@@ -86,6 +93,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
+          ref: ${{ inputs.candidate || github.sha }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:

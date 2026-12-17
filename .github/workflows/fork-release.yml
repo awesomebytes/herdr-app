@@ -1,0 +1,196 @@
+name: fork release
+on:
+  schedule:
+    - cron: '22 * * * *'
+  push:
+    branches: [release]
+  workflow_dispatch:
+    inputs:
+      conflict_test:
+        type: boolean
+        description: Exercise failure reporting with disposable local branches
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: fork-release
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: github.repository == 'awesomebytes/herdr-app' && github.ref == 'refs/heads/release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      app: ${{ steps.sync.outputs.app }}
+      web: ${{ steps.sync.outputs.web }}
+      previous: ${{ steps.sync.outputs.old_app }}
+      base: ${{ steps.sync.outputs.old_web }}
+      stamp: ${{ steps.sync.outputs.stamp }}
+      build: ${{ steps.sync.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Rebase both candidates
+        id: sync
+        env:
+          PROBE: ${{ inputs.conflict_test }}
+        run: scripts/fork-sync
+  checks:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true' && !inputs.conflict_test
+    uses: ./.github/workflows/ci.yml
+    with:
+      candidate: ${{ needs.prepare.outputs.app }}
+  promote:
+    needs: [prepare, checks]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Fast-forward both tested branches
+        env:
+          APP: ${{ needs.prepare.outputs.app }}
+          WEB: ${{ needs.prepare.outputs.web }}
+          BASE: ${{ needs.prepare.outputs.base }}
+          PREVIOUS: ${{ needs.prepare.outputs.previous }}
+        run: |
+          test "$(git rev-parse origin/release)" = "$PREVIOUS"
+          test "$(git rev-parse origin/webview)" = "$BASE"
+          git merge-base --is-ancestor "$BASE" "$WEB"
+          git merge-base --is-ancestor "$PREVIOUS" "$APP"
+          git merge-base --is-ancestor "$WEB" "$APP"
+          git push --atomic origin "$WEB:refs/heads/webview" "$APP:refs/heads/release"
+  package:
+    needs: [prepare, promote]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x86_64, runner: ubuntu-24.04 }
+          - { target: linux-aarch64, runner: ubuntu-24.04-arm }
+          - { target: macos-aarch64, runner: macos-15 }
+          - { target: windows-x86_64, runner: windows-2022 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.prepare.outputs.app }}
+          submodules: true
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.95.0
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.16.0
+      - if: runner.os == 'Linux'
+        run: |
+          scripts/ci-apt pkg-config clang libclang-dev libgtk-3-dev libepoxy-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev libfontconfig-dev libfreetype-dev
+      - if: runner.os == 'Windows'
+        run: echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> "$GITHUB_ENV"
+      - name: Build the helper and stamp the version
+        env:
+          STAMP: ${{ needs.prepare.outputs.stamp }}
+        run: |
+          python3 scripts/build-webview
+          python3 scripts/fork_channel.py stamp "$STAMP"
+      - name: Package the app
+        env:
+          HERDR_RELEASES_DEFAULT: https://awesomebytes.github.io/herdr-app
+          HERDR_WEBVIEW_PACKAGE: "1"
+          APPLE_CERTIFICATE_P12: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_P12 || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+        run: scripts/package
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: package-${{ matrix.target }}
+          path: dist/herdr-app-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          overwrite: true
+  publish:
+    needs: [prepare, checks, promote, package]
+    if: >-
+      always() && !cancelled() && !inputs.conflict_test && needs.prepare.result == 'success' &&
+      (needs.prepare.outputs.build == 'false' ||
+       (needs.checks.result == 'success' && needs.promote.result == 'success' && needs.package.result == 'success'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      deploy: ${{ steps.feed.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.prepare.outputs.app }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.prepare.outputs.build == 'true'
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - name: Verify archives and publish release and feed
+        id: feed
+        env:
+          BUILD: ${{ needs.prepare.outputs.build }}
+          STAMP: ${{ needs.prepare.outputs.stamp }}
+          APP: ${{ needs.prepare.outputs.app }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/fork-publish
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf
+        if: steps.feed.outputs.deploy == 'true'
+        with:
+          path: site
+  deploy:
+    needs: publish
+    if: needs.publish.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
+        id: deployment
+  report:
+    needs: [prepare, checks, promote, package, publish, deploy]
+    if: failure() && github.repository == 'awesomebytes/herdr-app' && github.ref == 'refs/heads/release'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      actions: read
+    steps:
+      - name: Report the failing jobs and steps
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROBE: ${{ inputs.conflict_test }}
+        run: |
+          repo=awesomebytes/herdr-app
+          gh label create sync-failed --repo "$repo" --color b60205 --force
+          issue=$(gh issue list --repo "$repo" --label sync-failed --state open --json number --jq '.[0].number')
+          title='Web view channel sync failed'
+          {
+            if [[ $PROBE == true ]]; then echo '**Deliberate conflict test. No release requested.**'; fi
+            echo "[Release run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT]($GITHUB_SERVER_URL/$repo/actions/runs/$GITHUB_RUN_ID)"
+            gh api "repos/$repo/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq \
+              '.jobs[] | select(.conclusion=="failure" or .conclusion=="cancelled") |
+              "- [\(.name)](\(.html_url)) " + ([.steps[]? | select(.conclusion=="failure") | .name] | join(", "))'
+          } >report.md
+          if [[ -n $issue ]]; then
+            gh issue comment "$issue" --repo "$repo" --body-file report.md
+          else
+            gh issue create --repo "$repo" --label sync-failed --title "$title" --body-file report.md
+          fi

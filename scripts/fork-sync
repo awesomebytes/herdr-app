@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Runs only in a dedicated GitHub Actions checkout on the fork.
+set -euo pipefail
+[[ $GITHUB_REPOSITORY == awesomebytes/herdr-app && $GITHUB_REF == refs/heads/release ]]
+git config user.name 'github-actions[bot]'
+git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+old_web=$(git rev-parse origin/webview)
+old_app=$(git rev-parse origin/release)
+[[ $(git rev-parse HEAD) == "$old_app" ]]
+run=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT
+
+# Replay each layer as a single patch. This works even after a previous
+# fast-forward bridge, without replaying both sides of its merge history.
+replay() {
+  local branch=$1 base=$2 head=$3 onto=$4 patch
+  patch=$(git commit-tree "$head^{tree}" -p "$base" -m "chore: replay $branch changes")
+  git switch -c "candidate/$run/$branch" "$patch"
+  git rebase --onto "$onto" "$base"
+  # Retain the old tip as a parent. A concurrent push will reject promotion.
+  next=$(git commit-tree 'HEAD^{tree}' -p "$head" -p HEAD -m "chore: synchronize $branch with $onto")
+}
+
+if [[ ${PROBE:-false} == true ]]; then
+  # Two throwaway commits in the disposable runner change the same line.
+  git switch -c "probe/$run" "$old_app"
+  echo first >channel-conflict
+  git add channel-conflict
+  git commit -m 'test: create conflicting channel patch'
+  left=$(git rev-parse HEAD)
+  git switch --detach "$old_app"
+  echo second >channel-conflict
+  git add channel-conflict
+  git commit -m 'test: create conflicting upstream patch'
+  replay release "$old_app" "$left" "$(git rev-parse HEAD)"
+  echo 'Conflict test unexpectedly merged' >&2
+  exit 1
+fi
+
+curl -fsSL --retry 3 --max-time 60 https://releases.herdr.dev/app/latest.json -o "$RUNNER_TEMP/app.json"
+version=$(jq -er '.version' "$RUNNER_TEMP/app.json")
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+git fetch --no-tags https://github.com/herdrdev/herdr-app.git "refs/tags/v$version"
+tag=$(git rev-parse 'FETCH_HEAD^{commit}')
+web=$old_web
+app=$old_app
+if ! git merge-base --is-ancestor "$tag" "$old_web"; then
+  replay webview "$(git merge-base "$tag" "$old_web")" "$old_web" "$tag"
+  web=$next
+fi
+if ! git merge-base --is-ancestor "$web" "$old_app"; then
+  replay release "$(git merge-base "$old_web" "$old_app")" "$old_app" "$web"
+  app=$next
+  git switch --detach "$app"
+fi
+stamp=$(python3 scripts/fork_channel.py version)
+[[ $stamp == "$version-webview."* ]]
+build=true
+if git show origin/gh-pages:source.txt >"$RUNNER_TEMP/previous" 2>/dev/null; then
+  if [[ $(cat "$RUNNER_TEMP/previous") == "$app" ]]; then build=false; fi
+  last=$(git show origin/gh-pages:app/latest.json | jq -er .version)
+  if [[ $build == true && $(printf '%s\n' "$last" "$stamp" | sort -Vu | head -1) != "$last" || $build == true && $last == "$stamp" ]]; then
+    echo "Not a newer version: $last to $stamp" >&2
+    exit 1
+  fi
+fi
+if [[ $app != "$old_app" ]]; then
+  git push origin "$app:refs/heads/candidate/$run"
+fi
+{
+  echo "web=$web"
+  echo "app=$app"
+  echo "old_app=$old_app"
+  echo "old_web=$old_web"
+  echo "stamp=$stamp"
+  echo "build=$build"
+} >>"$GITHUB_OUTPUT"
