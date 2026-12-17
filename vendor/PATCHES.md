@@ -19,7 +19,7 @@ To upgrade a crate later, import the new pristine tarball and replay only the `f
 | Crate | Path | Base Version | Patches | Notes |
 | --- | --- | --- | ---: | --- |
 | `gpui-pre` | `vendor/gpui-pre` | `0.3.14` | 16 | Updated `0.3.8 -> 0.3.14` (G11 keeps `DummyKeyboardMapper` loading for Windows bindings; G12 carries `Window::refresh_view_in_prepaint`; G13 dismisses hover tooltips on mouse press) |
-| `gpui-pre-wgpu` | `vendor/gpui-pre-wgpu` | `0.3.14` | 8 | Updated `0.3.8 -> 0.3.14` |
+| `gpui-pre-wgpu` | `vendor/gpui-pre-wgpu` | `0.3.14` | 10 | Updated `0.3.8 -> 0.3.14` |
 | `gpui-pre-linux` | `vendor/gpui-pre-linux` | `0.3.14` | 9 | Updated `0.3.8 -> 0.3.14` |
 | `gpui-pre-apple` | `vendor/gpui-pre-apple` | `0.3.14` | 6 | Updated `0.3.8 -> 0.3.14` (A1 narrowed; A3 moved from `gpui-pre-macos`; A4 backports zed `#67486` `CADisplayLink`; A5 adds the activity check for M11) |
 | `gpui-pre-macos` | `vendor/gpui-pre-macos` | `0.3.14` | 9 | Updated `0.3.8 -> 0.3.14` (M1 dropped; M2 narrowed to macOS <= 13; M6 moved to A3; M8 added for Rust 1.95.0; M9 keeps `Selection` blur below macOS 26; M10 backports zed `#67486` `CADisplayLink`; M11 draws `CADisplayLink` ticks from the main queue) |
@@ -74,6 +74,7 @@ Pristine import commit: `chore(vendor): import gpui-pre-wgpu 0.3.14`
 | W7 | `fix(vendor): support worker uploads and vulkan dma-buf import on linux` | Binds worker textures to the scene and presents updates without layout. | Keep live browser pixels off the UI thread. | Missing. | Linux Vulkan and software browser captures, resize and tab tests. | GPUI exposes a thread-safe texture API with external memory support. |
 | W8 | `perf(webview): pace linux paints from the window frame clock` | Reuse mapped upload buffers for large BGRA regions on Linux. | Avoid a new staging allocation for every frame at 4K. | Missing. | Sandbox software scroll and resize on X11 and Wayland. | Upstream supplies a reusable bulk upload path. |
 | W9 | `perf(webview): limit gpu copies to the damaged region` | Validate single-rectangle damage and restrict the Vulkan blit to that rectangle. | Reduce GPU work for a small animation at display refresh. | Missing. | Sandbox 20×20 box, scroll and resize tests. | Upstream supports partial external texture updates. |
+| W10 | `perf(webview): preserve consecutive gpu paints between display ticks` | Keep a second texture for overlapping large Linux DMA-BUF paints. | Prevent the next upload from replacing a frame before it can be shown. | Missing. | Frame queue tests and X11 scroll bursts after idle. | Upstream queues mutable image frames for presentation. |
 
 ---
 

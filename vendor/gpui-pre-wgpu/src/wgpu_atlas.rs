@@ -83,6 +83,15 @@ impl WgpuAtlas {
     pub fn get_texture_info(&self, id: AtlasTextureId) -> Option<WgpuTextureInfo> {
         let lock = self.0.lock();
         let texture = lock.backend.storage.get(id)?;
+        #[cfg(target_os = "linux")]
+        if let Some(frames) = &texture.frames
+            && let Some(view) = frames.present()
+        {
+            return Some(WgpuTextureInfo {
+                view,
+                generation: texture.generation.wrapping_add(1),
+            });
+        }
         Some(WgpuTextureInfo {
             view: texture.view.clone(),
             generation: texture.generation,
@@ -140,9 +149,9 @@ impl PlatformAtlas for WgpuAtlas {
                 DevicePixels(source.texture.width() as i32),
                 DevicePixels(source.texture.height() as i32),
             );
-            backend
-                .register(size, AtlasTextureKind::Polychrome, source.texture.clone())
-                .allocate(size)
+            let tex = backend.register(size, AtlasTextureKind::Polychrome, source.texture.clone());
+            tex.frames = Some(source.frames.clone());
+            tex.allocate(size)
                 .context("could not register image texture")
         })
     }
@@ -294,9 +303,13 @@ impl WgpuAtlasTextures {
         let texture_list = &mut self.storage[kind];
         let index = texture_list.free_list.pop();
         let generation = self.next_texture_generation;
-        self.next_texture_generation = self.next_texture_generation.wrapping_add(1);
+        // HERDR: reserve a generation for the spare GPU view. Each slot
+        // needs its own bind group when a retained sprite changes buffers.
+        self.next_texture_generation = self.next_texture_generation.wrapping_add(2);
 
         let atlas_texture = WgpuAtlasTexture {
+            #[cfg(target_os = "linux")]
+            frames: None,
             id: AtlasTextureId {
                 index: index.unwrap_or(texture_list.textures.len()) as u32,
                 kind,
@@ -385,6 +398,8 @@ impl WgpuAtlasStorage {
 }
 
 struct WgpuAtlasTexture {
+    #[cfg(target_os = "linux")]
+    frames: Option<Arc<crate::dma_buf::Frames>>,
     id: AtlasTextureId,
     generation: u64,
     allocator: BucketedAtlasAllocator,

@@ -76,32 +76,17 @@ impl ImageDevice for Device {
             (1..=max).contains(&size.width.0) && (1..=max).contains(&size.height.0),
             "invalid texture size"
         );
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("dynamic image"),
-            size: wgpu::Extent3d {
+        let texture = allocate_texture(
+            &self.device,
+            &self.queue,
+            wgpu::Extent3d {
                 width: size.width.0 as u32,
                 height: size.height.0 as u32,
                 depth_or_array_layers: 1,
             },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Bgra8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        // Make initialization visible to wgpu before native commands access it.
-        self.queue.write_texture(
-            texture.as_image_copy(),
-            &[0; 4],
-            wgpu::TexelCopyBufferLayout::default(),
-            wgpu::Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
         );
         Ok(Arc::new(Image {
+            frames: Arc::default(),
             staging: parking_lot::Mutex::new(wgpu::util::StagingBelt::new(
                 (*self.device).clone(),
                 1024 * 1024,
@@ -113,11 +98,103 @@ impl ImageDevice for Device {
     }
 }
 
+fn allocate_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    size: wgpu::Extent3d,
+) -> wgpu::Texture {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("dynamic image"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Bgra8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    // Make initialization visible to wgpu before native commands access it.
+    queue.write_texture(
+        texture.as_image_copy(),
+        &[0; 4],
+        wgpu::TexelCopyBufferLayout::default(),
+        wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+    );
+    texture
+}
+
+// HERDR: a DMA-BUF producer can finish two frames between display ticks.
+// Preserve the first for the next draw. If the producer gets further ahead,
+// coalesce into the newer slot. Only the producer can advance the tail.
+#[derive(Default)]
+struct FrameQueue {
+    spare_is_latest: bool,
+    pending: u8,
+}
+
+impl FrameQueue {
+    fn target(&self, large: bool) -> bool {
+        self.spare_is_latest ^ (large && self.pending == 1)
+    }
+
+    fn submit(&mut self, spare: bool) {
+        if spare != self.spare_is_latest {
+            self.pending += 1;
+            self.spare_is_latest = spare;
+        } else {
+            self.pending = self.pending.max(1);
+        }
+    }
+
+    fn present(&mut self) -> bool {
+        let spare = self.spare_is_latest ^ (self.pending == 2);
+        self.pending = self.pending.saturating_sub(1);
+        spare
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Frames {
+    queue: parking_lot::Mutex<FrameQueue>,
+    spare: std::sync::OnceLock<(wgpu::Texture, wgpu::TextureView)>,
+}
+
+impl Frames {
+    pub(crate) fn present(&self) -> Option<wgpu::TextureView> {
+        if self.queue.lock().present() {
+            return self.spare.get().map(|(_, view)| view.clone());
+        }
+        None
+    }
+}
+
 pub(crate) struct Image {
+    pub frames: Arc<Frames>,
     staging: parking_lot::Mutex<wgpu::util::StagingBelt>,
     pub device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     pub texture: wgpu::Texture,
+}
+
+impl Image {
+    fn slot(&self, spare: bool) -> &wgpu::Texture {
+        if !spare {
+            return &self.texture;
+        }
+        &self
+            .frames
+            .spare
+            .get_or_init(|| {
+                let texture = allocate_texture(&self.device, &self.queue, self.texture.size());
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                (texture, view)
+            })
+            .0
+    }
 }
 
 impl ImageTexture for Image {
@@ -136,9 +213,11 @@ impl ImageTexture for Image {
                 && bytes.len() == width as usize * height as usize * 4,
             "invalid BGRA upload"
         );
+        // Small packed patches update the newest complete frame in place.
+        let spare = self.frames.queue.lock().spare_is_latest;
         let destination = wgpu::TexelCopyTextureInfo {
             origin: wgpu::Origin3d { x, y, z: 0 },
-            ..self.texture.as_image_copy()
+            ..self.slot(spare).as_image_copy()
         };
         let extent = wgpu::Extent3d {
             width,
@@ -195,11 +274,27 @@ impl ImageTexture for Image {
     fn import(&self, plane: DmaBuf) -> Result<()> {
         let size = self.texture.size();
         ensure!(plane.stride >= 4 * size.width, "short DMA-BUF row");
+        // Switching slots needs a complete blit since the previous damage
+        // may be in the other slot. Keep small patches on the current slot.
+        let large = plane.damage.is_none_or(|[_, _, w, h]| {
+            i64::from(w) * i64::from(h) >= i64::from(size.width) * i64::from(size.height) / 4
+        });
+        let (slot, damage) = {
+            let queue = self.frames.queue.lock();
+            let slot = queue.target(large);
+            let damage = if slot == queue.spare_is_latest {
+                plane.damage
+            } else {
+                None
+            };
+            (slot, damage)
+        };
+        let target_texture = self.slot(slot);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.transition_resources(
             std::iter::empty(),
             std::iter::once(wgpu::TextureTransition {
-                texture: &self.texture,
+                texture: target_texture,
                 selector: None,
                 state: wgpu::TextureUses::COPY_DST,
             }),
@@ -208,14 +303,12 @@ impl ImageTexture for Image {
         // single encoder. Submit both atomically to preserve ordering.
         let transition = encoder.finish();
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let damage = plane.damage;
         // SAFETY: wgpu owns the destination and its layout transitions.
         // Record into wgpu's encoder, never submit directly to its queue.
         // Keep the import alive until this specific submission completes.
         let source = unsafe {
             let device = self.device.as_hal::<Vulkan>().context("not Vulkan")?;
-            let target = self
-                .texture
+            let target = target_texture
                 .as_hal::<Vulkan>()
                 .context("missing Vulkan texture")?;
             let source = Source::new(&device, size, plane)?;
@@ -233,6 +326,9 @@ impl ImageTexture for Image {
             source
         };
         let index = self.queue.submit([transition, encoder.finish()]);
+        // The next GPUI draw uses the same queue. Publish after submission
+        // so it cannot sample a slot before its copy has been enqueued.
+        self.frames.queue.lock().submit(slot);
         self.device.poll(wgpu::PollType::Wait {
             submission_index: Some(index),
             timeout: None,
@@ -436,5 +532,41 @@ impl Source {
                 &[release],
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FrameQueue;
+
+    #[test]
+    fn burst_keeps_first_and_latest_then_reuses_the_displayed_slot() {
+        let mut q = FrameQueue::default();
+        assert!(!q.target(true));
+        q.submit(false);
+        assert!(!q.target(false));
+        assert!(q.target(true));
+        q.submit(true);
+        assert!(q.target(true));
+        q.submit(true);
+        assert!(!q.present());
+        assert!(q.present());
+        assert!(q.present());
+        assert!(q.target(true));
+    }
+
+    #[test]
+    fn presentation_during_import_does_not_replay_the_previous_frame() {
+        let mut q = FrameQueue::default();
+        q.submit(false);
+        let spare = q.target(true);
+        assert!(!q.present());
+        q.submit(spare);
+        assert!(q.present());
+        q.submit(true);
+        assert!(!q.target(true));
+        q.submit(false);
+        assert!(q.present());
+        assert!(!q.present());
     }
 }
