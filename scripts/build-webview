@@ -60,8 +60,11 @@ config = [
     "cmake", "-S", source, "-B", build, f"-DCEF_ROOT={sdk.as_posix()}",
     "-DCMAKE_BUILD_TYPE=Release",
 ]
+# CEF checks for "arm64" and falls back to x86_64 on Linux "aarch64".
+if arm and sys.platform != "win32":
+    config.append("-DPROJECT_ARCH=arm64")
 if cross_mac:
-    config.extend(["-DPROJECT_ARCH=arm64", "-DCMAKE_OSX_ARCHITECTURES=arm64"])
+    config.append("-DCMAKE_OSX_ARCHITECTURES=arm64")
 if os.name == "nt":
     # No ATL controls are needed in a windowless helper.
     config.append("-DUSE_ATL=OFF")
