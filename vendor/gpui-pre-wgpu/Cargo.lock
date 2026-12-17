@@ -1637,6 +1637,7 @@ name = "gpui-pre-wgpu"
 version = "0.3.14"
 dependencies = [
  "anyhow",
+ "ash",
  "bytemuck",
  "cosmic-text",
  "etagere",

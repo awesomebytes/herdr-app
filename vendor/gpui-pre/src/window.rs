@@ -3268,7 +3268,10 @@ impl Window {
     /// displays report their maximum rate. Returns `None` when the platform
     /// doesn't report it.
     pub fn refresh_interval(&self, cx: &App) -> Option<Duration> {
+        // HERDR: an X screen spans multiple outputs. Its window-local
+        // display also knows the monitor driving this window's frame timer.
         cx.display_refresh_interval(self.display_id?)
+            .or_else(|| self.platform_window.display()?.refresh_interval())
     }
 
     /// Registers a callback invoked when the window moves to another display
@@ -5832,6 +5835,29 @@ impl Window {
         Ok(())
     }
 
+    /// HERDR: provide a thread-safe upload device for this window when available.
+    #[cfg(target_os = "linux")]
+    pub fn image_device(&self) -> Option<Arc<dyn crate::ImageDevice>> {
+        self.sprite_atlas.image_device()
+    }
+
+    /// HERDR: request presentation of an already-bound worker texture.
+    /// No element changed, so the current scene and layout can be reused.
+    #[cfg(target_os = "linux")]
+    pub fn present_dynamic_image(&self, image: &crate::DynamicImage) -> bool {
+        let key = RenderImageParams {
+            image_id: image.id,
+            frame_index: 0,
+        };
+        if image.texture.is_none() || !self.image_tiles.contains_key(&key) {
+            return false;
+        }
+        self.needs_present.set(true);
+        self.platform_window.schedule_frame();
+        self.invalidator.wake_platform();
+        true
+    }
+
     /// HERDR: paint a mutable BGRA image, retaining its tile across updates.
     pub fn paint_dynamic_image(
         &mut self,
@@ -5849,13 +5875,29 @@ impl Window {
             frame_index: 0,
         };
         let mut inserted = false;
-        let tile = self
-            .sprite_atlas
-            .get_or_insert_with(params.clone().into(), &mut || {
-                inserted = true;
-                Ok(Some((image.size, Cow::Borrowed(&image.pixels))))
-            })?
-            .expect("builder always returns an image");
+        let tile = {
+            #[cfg(target_os = "linux")]
+            let bound = image
+                .texture
+                .as_ref()
+                .map(|texture| {
+                    self.sprite_atlas
+                        .bind_texture(params.clone().into(), texture.as_ref())
+                })
+                .transpose()?;
+            #[cfg(not(target_os = "linux"))]
+            let bound = None;
+            if let Some(tile) = bound {
+                tile
+            } else {
+                self.sprite_atlas
+                    .get_or_insert_with(params.clone().into(), &mut || {
+                        inserted = true;
+                        Ok(Some((image.size, Cow::Borrowed(&image.pixels))))
+                    })?
+                    .expect("builder always returns an image")
+            }
+        };
         self.image_tiles.insert(params, (tile, None));
         if !inserted {
             for &region in &image.dirty {

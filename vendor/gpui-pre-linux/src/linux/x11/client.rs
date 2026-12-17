@@ -83,6 +83,7 @@ const GPUI_X11_SCALE_FACTOR_ENV: &str = "GPUI_X11_SCALE_FACTOR";
 pub(crate) struct WindowRef {
     window: X11WindowStatePtr,
     refresh_state: Option<RefreshState>,
+    monitors: Vec<(Bounds<i32>, Duration)>,
     last_visibility: Visibility,
     is_mapped: bool,
 }
@@ -1045,6 +1046,11 @@ impl X11Client {
                     },
                 };
                 let window = self.get_window(event.window)?;
+                // HERDR: reuse the mode snapshot from mapping. No RandR
+                // round trips while dragging or resizing a window.
+                self.0
+                    .borrow_mut()
+                    .update_window_monitor(event.window, bounds);
                 window
                     .set_bounds(bounds)
                     .context("X11: Failed to set window bounds")
@@ -1767,6 +1773,7 @@ impl X11Client {
         let window_ref = WindowRef {
             window: window.0.clone(),
             refresh_state: None,
+            monitors: Vec::new(),
             last_visibility: Visibility::UNOBSCURED,
             is_mapped: false,
         };
@@ -1988,6 +1995,30 @@ impl X11ClientState {
         self.xim_handler = Some(xim_handler);
     }
 
+    fn update_window_monitor(&mut self, id: xproto::Window, bounds: Bounds<i32>) {
+        let Some(window) = self.windows.get_mut(&id) else {
+            return;
+        };
+        let Some(RefreshState::PeriodicRefresh {
+            refresh_rate,
+            event_loop_token,
+        }) = window.refresh_state
+        else {
+            return;
+        };
+        let next = monitor_interval(&window.monitors, bounds);
+        if refresh_rate != next {
+            window.state.borrow().display.interval.set(Some(next));
+            self.loop_handle.remove(event_loop_token);
+            let event_loop_token = self.start_refresh_loop(id, next);
+            self.windows.get_mut(&id).unwrap().refresh_state =
+                Some(RefreshState::PeriodicRefresh {
+                    refresh_rate: next,
+                    event_loop_token,
+                });
+        }
+    }
+
     fn update_refresh_loop(&mut self, x_window: xproto::Window) {
         let Some(window_ref) = self.windows.get_mut(&x_window) else {
             return;
@@ -2029,33 +2060,36 @@ impl X11ClientState {
                     return;
                 };
 
-                // Ideally this would be re-queried when the window changes screens, but there
-                // doesn't seem to be an efficient / straightforward way to do this. Should also be
-                // updated when screen configurations change.
-                let mode_info = screen_resources.crtcs.iter().find_map(|crtc| {
-                    let crtc_info = self
-                        .xcb_connection
-                        .randr_get_crtc_info(*crtc, x11rb::CURRENT_TIME)
-                        .ok()?
-                        .reply()
-                        .ok()?;
-
-                    screen_resources
-                        .modes
-                        .iter()
-                        .find(|m| m.id == crtc_info.mode)
-                });
-                let refresh_rate = match mode_info {
-                    Some(mode_info) => mode_refresh_rate(mode_info),
-                    None => {
-                        log::error!(
-                            "Failed to get screen mode info from xrandr, \
-                            defaulting to 60hz refresh rate."
-                        );
-                        Duration::from_micros(1_000_000 / 60)
-                    }
-                };
-
+                // HERDR: select the output containing most of this window.
+                window_ref.monitors = screen_resources
+                    .crtcs
+                    .iter()
+                    .filter_map(|crtc| {
+                        let info = self
+                            .xcb_connection
+                            .randr_get_crtc_info(*crtc, x11rb::CURRENT_TIME)
+                            .ok()?
+                            .reply()
+                            .ok()?;
+                        let mode = screen_resources.modes.iter().find(|m| m.id == info.mode)?;
+                        let bounds = Bounds {
+                            origin: Point::new(i32::from(info.x), i32::from(info.y)),
+                            size: Size {
+                                width: i32::from(info.width),
+                                height: i32::from(info.height),
+                            },
+                        };
+                        Some((bounds, mode_refresh_rate(mode)))
+                    })
+                    .collect();
+                let refresh_rate =
+                    monitor_interval(&window_ref.monitors, window_ref.device_bounds());
+                window_ref
+                    .state
+                    .borrow()
+                    .display
+                    .interval
+                    .set(Some(refresh_rate));
                 let event_loop_token = self.start_refresh_loop(x_window, refresh_rate);
                 let Some(window_ref) = self.windows.get_mut(&x_window) else {
                     return;
@@ -2241,11 +2275,22 @@ impl X11ClientState {
     }
 }
 
+fn monitor_interval(monitors: &[(Bounds<i32>, Duration)], bounds: Bounds<i32>) -> Duration {
+    monitors
+        .iter()
+        .max_by_key(|(monitor, _)| {
+            let overlap = monitor.intersect(&bounds).size;
+            i64::from(overlap.width) * i64::from(overlap.height)
+        })
+        .map(|(_, interval)| *interval)
+        .unwrap_or(Duration::from_nanos(16_666_667))
+}
+
 // Adapted from:
 // https://docs.rs/winit/0.29.11/src/winit/platform_impl/linux/x11/monitor.rs.html#103-111
 pub fn mode_refresh_rate(mode: &randr::ModeInfo) -> Duration {
     if mode.dot_clock == 0 || mode.htotal == 0 || mode.vtotal == 0 {
-        return Duration::from_millis(16);
+        return Duration::from_nanos(16_666_667);
     }
 
     let millihertz = mode.dot_clock as u64 * 1_000 / (mode.htotal as u64 * mode.vtotal as u64);
@@ -2919,6 +2964,17 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_with_largest_window_area_drives_refresh() {
+        let rect = |x| Bounds::new(Point::new(x, 0), Size { width: 1920, height: 1080 });
+        let slow = Duration::from_nanos(16_666_667);
+        let fast = Duration::from_nanos(6_944_444);
+        let monitors = [(rect(-1920), fast), (rect(0), slow)];
+        assert_eq!(monitor_interval(&monitors, rect(-1100)), fast);
+        assert_eq!(monitor_interval(&monitors, rect(-900)), slow);
+        assert_eq!(monitor_interval(&[], rect(0)), slow);
+    }
 
     fn test_keymap(layouts: &str) -> xkbc::Keymap {
         test_keymap_with_variant(layouts, "")

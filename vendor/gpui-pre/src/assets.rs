@@ -227,6 +227,8 @@ mod tests {
 // HERDR: keep a CPU backing for atlas eviction and device recovery.
 /// A mutable, single-window BGRA surface. Updates can be made off-thread.
 pub struct DynamicImage {
+    #[cfg(target_os = "linux")]
+    pub(crate) texture: Option<Arc<dyn ImageTexture>>,
     pub(crate) id: ImageId,
     pub(crate) size: Size<DevicePixels>,
     pub(crate) pixels: Vec<u8>,
@@ -237,6 +239,8 @@ impl Default for DynamicImage {
     fn default() -> Self {
         Self {
             id: ImageId::allocate(),
+            #[cfg(target_os = "linux")]
+            texture: None,
             size: Size::default(),
             pixels: Vec::new(),
             dirty: Vec::new(),
@@ -244,7 +248,57 @@ impl Default for DynamicImage {
     }
 }
 
+// HERDR: a renderer-owned texture can be filled on a worker thread.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub trait ImageDevice: Send + Sync {
+    fn supports_dma_buf(&self) -> bool;
+    fn create(&self, size: Size<DevicePixels>) -> Result<Arc<dyn ImageTexture>>;
+}
+
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub trait ImageTexture: Send + Sync + std::any::Any {
+    fn write(&self, region: Bounds<DevicePixels>, bytes: &[u8]) -> Result<()>;
+    fn import(&self, plane: DmaBuf) -> Result<()>;
+}
+
+/// A single, packed 32-bit DMA-BUF plane. The producer retains ownership
+/// and must not recycle the underlying memory until import completes.
+#[cfg(target_os = "linux")]
+#[allow(missing_docs)]
+pub struct DmaBuf {
+    pub fd: std::os::fd::OwnedFd,
+    pub stride: u32,
+    pub offset: u64,
+    pub modifier: u64,
+    pub bgra: bool,
+    /// Optional x, y, width, height in the existing destination texture.
+    pub damage: Option<[i32; 4]>,
+}
+
 impl DynamicImage {
+    /// Get a writable texture on the same renderer as the window.
+    #[cfg(target_os = "linux")]
+    pub fn texture(
+        &mut self,
+        device: &dyn ImageDevice,
+        size: Size<DevicePixels>,
+    ) -> Result<Arc<dyn ImageTexture>> {
+        if self.size == size
+            && let Some(texture) = &self.texture
+        {
+            return Ok(texture.clone());
+        }
+        let texture = device.create(size)?;
+        *self = Self {
+            size,
+            texture: Some(texture.clone()),
+            ..Self::default()
+        };
+        Ok(texture)
+    }
+
     /// Apply packed BGRA pixels. A new size requires a complete frame.
     pub fn update(
         &mut self,
@@ -252,6 +306,10 @@ impl DynamicImage {
         rect: Bounds<DevicePixels>,
         pixels: Vec<u8>,
     ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if self.texture.is_some() {
+            *self = Self::default();
+        }
         let w = rect.size.width.0;
         let h = rect.size.height.0;
         anyhow::ensure!(
@@ -335,6 +393,9 @@ mod dynamic_image_tests {
         assert_eq!(image.id, id);
         assert_eq!(image.dirty, [patch]);
         assert_eq!(image.region(patch).as_ref(), &[8; 8]);
-        assert_eq!(image.pixels, [[0; 8].as_slice(), &[8; 4]].concat().repeat(2));
+        assert_eq!(
+            image.pixels,
+            [[0; 8].as_slice(), &[8; 4]].concat().repeat(2)
+        );
     }
 }
