@@ -81,8 +81,8 @@ jobs:
           - { target: linux-aarch64, runner: ubuntu-24.04-arm }
           - { target: macos-aarch64, runner: macos-15 }
           - { target: windows-x86_64, runner: windows-2022 }
-    # A retry may cross-compile for Apple Silicon on an Intel Mac.
-    runs-on: ${{ matrix.runner == 'macos-15' && github.run_attempt > 1 && 'macos-15-intel' || matrix.runner }}
+    # Always package arm64, including when the runner is an Intel Mac.
+    runs-on: ${{ matrix.runner == 'macos-15' && vars.HERDR_MAC_ARM_RUNNER != 'true' && 'macos-15-intel' || matrix.runner }}
     timeout-minutes: 100
     defaults:
       run:
@@ -190,7 +190,16 @@ jobs:
         id: deployment
   report:
     needs: [prepare, checks, promote, package, publish, deploy]
-    if: failure() && github.repository == 'awesomebytes/herdr-app' && github.ref == 'refs/heads/release'
+    # A reusable workflow can return an abandoned job without triggering
+    # failure() here. Include any incomplete gate on a requested build.
+    if: >-
+      always() && !cancelled() && github.repository == 'awesomebytes/herdr-app' &&
+      github.ref == 'refs/heads/release' &&
+      (needs.prepare.result != 'success' ||
+       (needs.prepare.outputs.build == 'true' &&
+        (needs.checks.result != 'success' || needs.promote.result != 'success' || needs.package.result != 'success')) ||
+       needs.publish.result != 'success' ||
+       (needs.publish.outputs.deploy == 'true' && needs.deploy.result != 'success'))
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -209,7 +218,7 @@ jobs:
             if [[ $PROBE == true ]]; then echo '**Deliberate conflict test. No release requested.**'; fi
             echo "[Release run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT]($GITHUB_SERVER_URL/$repo/actions/runs/$GITHUB_RUN_ID)"
             gh api "repos/$repo/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq \
-              '.jobs[] | select(.conclusion=="failure" or .conclusion=="cancelled") |
+              '.jobs[] | select(.conclusion=="failure" or .conclusion=="cancelled" or .conclusion=="timed_out") |
               "- [\(.name)](\(.html_url)) " + ([.steps[]? | select(.conclusion=="failure") | .name] | join(", "))'
           } >report.md
           if [[ -n $issue ]]; then
