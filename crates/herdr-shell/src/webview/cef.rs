@@ -257,23 +257,43 @@ fn read_event(reader: &mut impl BufRead) -> Result<Option<(i32, Event)>> {
         line.ends_with('\n') && len <= 128 * 1024 * 1024,
         "Invalid helper packet"
     );
-    let event = if matches!(kind, "frame" | "popup") {
+    let event = if matches!(kind, "patch" | "popup") {
         let mut number =
             || -> Result<i32> { Ok(parts.next().context("Missing geometry")?.parse()?) };
         let (width, height, x, y) = (number()?, number()?, number()?, number()?);
+        let (w, h) = if kind == "patch" {
+            (number()?, number()?)
+        } else {
+            (width, height)
+        };
         ensure!(
             (1..=16384).contains(&width)
                 && (1..=16384).contains(&height)
-                && width as usize * height as usize * 4 == len,
+                && width as usize * height as usize * 4 <= 128 * 1024 * 1024
+                && (1..=width).contains(&w)
+                && (1..=height).contains(&h)
+                && w as usize * h as usize * 4 == len
+                && (kind == "popup"
+                    || ((0..=width - w).contains(&x) && (0..=height - h).contains(&y)))
+                && parts.next().is_none(),
             "Invalid frame dimensions"
         );
         let mut pixels = vec![0; len];
         reader.read_exact(&mut pixels)?;
-        Event::Paint {
-            width: width as u32,
-            height: height as u32,
-            pixels,
-            popup: (kind == "popup").then_some((x, y)),
+        if kind == "patch" {
+            use gpui::{Bounds, DevicePixels as D, point, size};
+            Event::Patch {
+                size: size(D(width), D(height)),
+                region: Bounds::new(point(D(x), D(y)), size(D(w), D(h))),
+                pixels,
+            }
+        } else {
+            Event::Popup {
+                width: width as u32,
+                height: height as u32,
+                pixels,
+                position: (x, y),
+            }
         }
     } else {
         ensure!(len <= 1024 * 1024, "Oversized event");
@@ -400,8 +420,8 @@ mod tests {
             read_event(&mut bytes)?,
             Some((
                 2,
-                Event::Paint {
-                    popup: Some((9, 10)),
+                Event::Popup {
+                    position: (9, 10),
                     ..
                 }
             ))
@@ -415,10 +435,14 @@ mod tests {
     #[test]
     fn malformed_or_truncated_payloads_are_errors() {
         for packet in [
-            "1 frame 4 0 1 0 0\n",
-            "1 frame 4 1 1 0 0\na",
+            "1 patch 4 0 1 0 0 1 1\n",
+            "1 patch 4 1 1 0 0 1 1\na",
             "1 title 9999999999\n",
-            "1 frame 8 1 1 0 0\n",
+            "1 patch 8 1 1 0 0 1 1\n",
+            "1 patch 4 1 1 1 0 1 1\nabcd",
+            "1 patch 4 1 1 0 -1 1 1\nabcd",
+            "1 patch 4 1 1 0 2147483647 1 1\nabcd",
+            "1 patch 4 16384 16384 0 0 1 1\nabcd",
             "1 url 3\nxy",
             "1 url 0",
         ] {

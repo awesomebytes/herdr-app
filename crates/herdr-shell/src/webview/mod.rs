@@ -10,7 +10,11 @@ use crate::{
 use anyhow::{Result, ensure};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod cef;
@@ -29,11 +33,16 @@ trait Backend {
 }
 enum Event {
     Info(String, String),
-    Paint {
+    Patch {
+        size: Size<DevicePixels>,
+        region: Bounds<DevicePixels>,
+        pixels: Vec<u8>,
+    },
+    Popup {
         width: u32,
         height: u32,
         pixels: Vec<u8>,
-        popup: Option<(i32, i32)>,
+        position: (i32, i32),
     },
 }
 
@@ -207,7 +216,7 @@ struct Page {
     size: Option<(i32, i32, f32)>,
     status: String,
     failed: bool,
-    image: Option<Arc<RenderImage>>,
+    image: Option<Arc<Mutex<DynamicImage>>>,
     popup: Option<(Point<Pixels>, Arc<RenderImage>)>,
     menu: Option<(Point<Pixels>, String)>,
     mouse: Point<Pixels>,
@@ -249,9 +258,7 @@ impl Page {
         }
     }
     fn clear_frames(&mut self, window: &mut Window, cx: &mut App) {
-        if let Some(image) = self.image.take() {
-            cx.drop_image(image, Some(window));
-        }
+        self.image = None;
         if let Some((_, image)) = self.popup.take() {
             cx.drop_image(image, Some(window));
         }
@@ -351,25 +358,32 @@ impl Page {
 
     fn event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            Event::Paint {
+            Event::Patch {
+                size,
+                region,
+                pixels,
+            } => {
+                let frame = self.image.get_or_insert_with(Default::default);
+                if let Err(error) = frame.lock().unwrap().update(size, region, pixels) {
+                    tracing::warn!("web view paint: {error}");
+                    return;
+                }
+                self.status.clear();
+            }
+            Event::Popup {
                 width,
                 height,
                 pixels,
-                popup,
+                position: (x, y),
             } => {
                 let Some(data) = image::RgbaImage::from_raw(width, height, pixels) else {
                     return;
                 };
                 let frame = Arc::new(RenderImage::new([image::Frame::new(data)]));
-                let old = if let Some((x, y)) = popup {
-                    self.popup
-                        .replace((point(px(x as f32), px(y as f32)), frame))
-                        .map(|p| p.1)
-                } else {
-                    self.status.clear();
-                    self.image.replace(frame)
-                };
-                if let Some(old) = old {
+                if let Some((_, old)) = self
+                    .popup
+                    .replace((point(px(x as f32), px(y as f32)), frame))
+                {
                     cx.drop_image(old, Some(window))
                 }
             }
@@ -508,7 +522,20 @@ impl Render for Page {
             return panel.child(native).into_any_element();
         }
         if let Some(frame) = &self.image {
-            panel = panel.child(img(frame.clone()).size_full().object_fit(ObjectFit::Fill))
+            let frame = frame.clone();
+            panel = panel.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| {
+                        if let Err(error) =
+                            window.paint_dynamic_image(bounds, &mut frame.lock().unwrap())
+                        {
+                            tracing::warn!("web view texture: {error}");
+                        }
+                    },
+                )
+                .size_full(),
+            )
         } else {
             panel = panel.child(self.status.clone())
         }

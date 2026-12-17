@@ -66,17 +66,45 @@ class View final : public CefClient,
   }
   void OnPaint(Browser browser,
                PaintElementType type,
-               const RectList&,
+               const RectList& dirty,
                const void* data,
                int width,
                int height) override {
     if (hidden_ || !active(browser))
       return;
-    const auto bytes = size_t(width) * height * 4;
-    std::cout << id_ << (type == PET_VIEW ? " frame " : " popup ") << bytes
-              << ' ' << width << ' ' << height << ' ' << popup_.x << ' '
-              << popup_.y << '\n';
-    std::cout.write(static_cast<const char*>(data), bytes).flush();
+    const auto* pixels = static_cast<const char*>(data);
+    if (type == PET_POPUP) {
+      const auto bytes = size_t(width) * height * 4;
+      std::cout << id_ << " popup " << bytes << ' ' << width << ' ' << height
+                << ' ' << popup_.x << ' ' << popup_.y << '\n';
+      std::cout.write(pixels, bytes).flush();
+      return;
+    }
+
+    auto write = [&](const CefRect& rect) {
+      const size_t row = size_t(rect.width) * 4;
+      std::cout << id_ << " patch " << row * rect.height << ' ' << width << ' '
+                << height << ' ' << rect.x << ' ' << rect.y << ' ' << rect.width
+                << ' ' << rect.height << '\n';
+      auto* src = pixels + (size_t(rect.y) * width + rect.x) * 4;
+      if (rect.width == width) {
+        std::cout.write(src, row * rect.height);
+      } else {
+        for (int y = 0; y < rect.height; ++y)
+          std::cout.write(src + size_t(y) * width * 4, row);
+      }
+    };
+    // Resizes, page swaps and restores need a new base for future deltas.
+    if (width != painted_.width || height != painted_.height || dirty.empty()) {
+      painted_ = CefRect(0, 0, width, height);
+      write(painted_);
+    } else {
+      for (const auto& rect : dirty)
+        if (rect.x >= 0 && rect.y >= 0 && rect.width > 0 && rect.height > 0 &&
+            rect.x <= width - rect.width && rect.y <= height - rect.height)
+          write(rect);
+    }
+    std::cout.flush();
   }
 
   // Keep Chromium's real opener relationship. The topmost browser owns
@@ -252,6 +280,7 @@ class View final : public CefClient,
         host->ImeCancelComposition();
       host->SetFocus(focus_);
     } else if (op == "hide") {
+      painted_ = CefRect();
       hidden_ = true;
       host->WasHidden(true);
     } else if (op == "size") {
@@ -314,6 +343,7 @@ class View final : public CefClient,
     return !pages_.empty() && pages_.back()->IsSame(b);
   }
   void show() {
+    painted_ = CefRect();
     auto b = pages_.back();
     auto h = b->GetHost();
     h->WasHidden(hidden_);
@@ -327,7 +357,7 @@ class View final : public CefClient,
     OnLoadingStateChange(b, b->IsLoading(), b->CanGoBack(), b->CanGoForward());
   }
   const int id_;
-  CefRect bounds_{0, 0, 800, 600}, popup_;
+  CefRect bounds_{0, 0, 800, 600}, popup_, painted_;
   float scale_ = 1;
   bool hidden_ = false, focus_ = false, closing_ = false;
   std::vector<Browser> pages_;
