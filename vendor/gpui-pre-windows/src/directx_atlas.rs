@@ -83,6 +83,22 @@ impl PlatformAtlas for DirectXAtlas {
         self.0.lock().get_or_insert_with(key, build)
     }
 
+    // HERDR: update only the damaged pixels of a dynamic image.
+    fn update_image(
+        &self,
+        id: AtlasTextureId,
+        bounds: Bounds<DevicePixels>,
+        bytes: &[u8],
+    ) -> anyhow::Result<()> {
+        let lock = self.0.lock();
+        let texture = lock
+            .backend
+            .texture(id)
+            .ok_or_else(|| anyhow::anyhow!("missing image texture"))?;
+        texture.upload(&lock.backend.device_context, bounds, bytes);
+        Ok(())
+    }
+
     fn remove(&self, key: &AtlasKey) {
         self.0.lock().remove(key);
     }

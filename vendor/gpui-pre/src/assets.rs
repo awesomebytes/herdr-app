@@ -1,4 +1,4 @@
-use crate::{DevicePixels, Pixels, Result, SharedString, Size, size};
+use crate::{Bounds, DevicePixels, Pixels, Result, SharedString, Size, size};
 use smallvec::SmallVec;
 
 use image::{Delay, Frame};
@@ -40,6 +40,14 @@ impl AssetSource for () {
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct ImageId(pub usize);
 
+impl ImageId {
+    // HERDR: static and mutable images share one cache key space.
+    pub(crate) fn allocate() -> Self {
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        ImageId(NEXT_ID.fetch_add(1, SeqCst))
+    }
+}
+
 #[derive(PartialEq, Eq, Hash, Clone)]
 #[expect(missing_docs)]
 pub struct RenderImageParams {
@@ -75,10 +83,8 @@ impl Eq for RenderImage {}
 impl RenderImage {
     /// Create a new image from the given data.
     pub fn new(data: impl Into<SmallVec<[Frame; 1]>>) -> Self {
-        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-
         Self {
-            id: ImageId(NEXT_ID.fetch_add(1, SeqCst)),
+            id: ImageId::allocate(),
             scale_factor: 1.0,
             data: data.into().into_iter().map(Arc::new).collect(),
             animation: None,
@@ -215,5 +221,120 @@ mod tests {
         assert_eq!(image.render_size(0), Size::default());
         assert_eq!(image.delay(0), Delay::from_numer_denom_ms(100, 1));
         let _ = format!("{image:?}");
+    }
+}
+
+// HERDR: keep a CPU backing for atlas eviction and device recovery.
+/// A mutable, single-window BGRA surface. Updates can be made off-thread.
+pub struct DynamicImage {
+    pub(crate) id: ImageId,
+    pub(crate) size: Size<DevicePixels>,
+    pub(crate) pixels: Vec<u8>,
+    pub(crate) dirty: Vec<Bounds<DevicePixels>>,
+}
+
+impl Default for DynamicImage {
+    fn default() -> Self {
+        Self {
+            id: ImageId::allocate(),
+            size: Size::default(),
+            pixels: Vec::new(),
+            dirty: Vec::new(),
+        }
+    }
+}
+
+impl DynamicImage {
+    /// Apply packed BGRA pixels. A new size requires a complete frame.
+    pub fn update(
+        &mut self,
+        size: Size<DevicePixels>,
+        rect: Bounds<DevicePixels>,
+        pixels: Vec<u8>,
+    ) -> Result<()> {
+        let w = rect.size.width.0;
+        let h = rect.size.height.0;
+        anyhow::ensure!(
+            w > 0
+                && h > 0
+                && rect.origin.x.0 >= 0
+                && rect.origin.y.0 >= 0
+                && rect.origin.x.0 <= size.width.0.saturating_sub(w)
+                && rect.origin.y.0 <= size.height.0.saturating_sub(h)
+                && pixels.len() as u64 == w as u64 * h as u64 * 4,
+            "invalid image region"
+        );
+        if rect.size == size {
+            if self.size != size {
+                self.id = ImageId::allocate();
+                self.size = size;
+            }
+            self.pixels = pixels;
+            self.dirty.clear();
+        } else {
+            anyhow::ensure!(self.size == size, "missing initial frame");
+            let stride = size.width.0 as usize * 4;
+            let offset = self.offset(rect);
+            for (i, row) in pixels.chunks_exact(w as usize * 4).enumerate() {
+                let start = offset + i * stride;
+                self.pixels[start..start + row.len()].copy_from_slice(row);
+            }
+            if self.dirty.first().is_some_and(|r| r.size == size) || self.dirty.contains(&rect) {
+                return Ok(());
+            }
+            // Bound damage tracking if presentation stalls.
+            if self.dirty.len() >= 128 {
+                self.dirty.clear();
+                self.dirty.push(Bounds::new(Default::default(), size));
+                return Ok(());
+            }
+        }
+        self.dirty.push(rect);
+        Ok(())
+    }
+
+    fn offset(&self, rect: Bounds<DevicePixels>) -> usize {
+        (rect.origin.y.0 as usize * self.size.width.0 as usize + rect.origin.x.0 as usize) * 4
+    }
+
+    pub(crate) fn region(&self, rect: Bounds<DevicePixels>) -> Cow<'_, [u8]> {
+        let start = self.offset(rect);
+        let row = rect.size.width.0 as usize * 4;
+        let len = row * rect.size.height.0 as usize;
+        if rect.size.width == self.size.width {
+            return Cow::Borrowed(&self.pixels[start..start + len]);
+        }
+        let mut packed = Vec::with_capacity(len);
+        for line in self.pixels[start..]
+            .chunks(self.size.width.0 as usize * 4)
+            .take(rect.size.height.0 as usize)
+        {
+            packed.extend_from_slice(&line[..row]);
+        }
+        Cow::Owned(packed)
+    }
+}
+
+#[cfg(test)]
+mod dynamic_image_tests {
+    use super::*;
+    use crate::{DevicePixels as D, point};
+
+    #[test]
+    fn patches_keep_stride_and_survive_eviction() {
+        let mut image = DynamicImage::default();
+        let size = size(D(3), D(2));
+        let whole = Bounds::new(point(D(0), D(0)), size);
+        let patch = Bounds::new(point(D(2), D(0)), crate::size(D(1), D(2)));
+        assert!(image.update(size, patch, vec![7; 8]).is_err());
+        image.update(size, whole, vec![0; 24]).unwrap();
+        let id = image.id;
+        image.dirty.clear();
+        image.update(size, patch, vec![7; 8]).unwrap();
+        image.update(size, patch, vec![8; 8]).unwrap();
+        assert_eq!(image.id, id);
+        assert_eq!(image.dirty, [patch]);
+        assert_eq!(image.region(patch).as_ref(), &[8; 8]);
+        assert_eq!(image.pixels, [[0; 8].as_slice(), &[8; 4]].concat().repeat(2));
     }
 }

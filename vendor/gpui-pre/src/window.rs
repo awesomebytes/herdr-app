@@ -5832,6 +5832,53 @@ impl Window {
         Ok(())
     }
 
+    /// HERDR: paint a mutable BGRA image, retaining its tile across updates.
+    pub fn paint_dynamic_image(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image: &mut crate::DynamicImage,
+    ) -> Result<()> {
+        self.invalidator.debug_assert_paint();
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        if bounds.intersect(&content_mask.bounds).is_empty() {
+            return Ok(());
+        }
+        let params = RenderImageParams {
+            image_id: image.id,
+            frame_index: 0,
+        };
+        let mut inserted = false;
+        let tile = self
+            .sprite_atlas
+            .get_or_insert_with(params.clone().into(), &mut || {
+                inserted = true;
+                Ok(Some((image.size, Cow::Borrowed(&image.pixels))))
+            })?
+            .expect("builder always returns an image");
+        self.image_tiles.insert(params, (tile, None));
+        if !inserted {
+            for &region in &image.dirty {
+                let mut target = region;
+                target.origin = tile.bounds.origin + region.origin;
+                self.sprite_atlas
+                    .update_image(tile.texture_id, target, &image.region(region))?;
+            }
+        }
+        image.dirty.clear();
+        self.next_frame.scene.insert_primitive(PolychromeSprite {
+            order: 0,
+            pad: 0,
+            grayscale: false.into(),
+            bounds,
+            content_mask,
+            corner_radii: Default::default(),
+            tile,
+            opacity: self.element_opacity(),
+        });
+        Ok(())
+    }
+
     /// Paint a surface into the scene for the next frame at the current z-index.
     ///
     /// This method should only be called as part of the paint phase of element drawing.
